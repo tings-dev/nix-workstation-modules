@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import pwd
 import socket
 import subprocess
 import sys
@@ -23,7 +24,7 @@ class RegistrationTests(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.config = {
             "namespace": "agent-test.envs.example.test",
-            "agentUid": os.getuid(),
+            "publishers": [pwd.getpwuid(os.getuid()).pw_name],
             "stateDirectory": str(self.directory),
         }
         self.registry = services.Registry(self.config)

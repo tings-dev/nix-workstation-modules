@@ -2,6 +2,8 @@
   pkgs,
   lib,
   guests,
+  machines ? { },
+  bootstrapFlake ? ".",
   hostName,
   vmStateDir,
   sshPolicy,
@@ -12,7 +14,13 @@
   kvmDevice ? "/dev/kvm",
 }:
 let
-  names = builtins.attrNames guests;
+  names = builtins.attrNames (guests // machines);
+  legacyNames = builtins.attrNames guests;
+  diskHelper = pkgs.writeShellApplication {
+    name = "workstation-disk";
+    runtimeInputs = [ pkgs.coreutils pkgs.util-linux pkgs.systemd ];
+    text = builtins.readFile ../nixos/workstation-disk.sh;
+  };
   hostEnvironment = "agent-${hostName}";
   defaultEnvironment =
     if builtins.length names == 1 then
@@ -23,7 +31,7 @@ let
       "";
   operatorNames = builtins.filter (
     name: guests.${name}.config.workstation.agentEnvironment.operatorAuthorizedKeys != [ ]
-  ) names;
+  ) legacyNames;
   knownHostsPath = ''"$HOME"/${lib.escapeShellArg sshPolicy.knownHostsFile}'';
   sshOptions = lib.mapAttrsToList (
     key: value: "-o${key}=${if builtins.isBool value then lib.boolToYesNo value else toString value}"
@@ -38,6 +46,21 @@ let
       vpnClients =
         lib.optional cfg.vpn.tailscale.enable "Tailscale" ++ lib.optional cfg.vpn.netbird.enable "NetBird";
     in
+    if machines ? ${name} then
+      let vm = machines.${name};
+      in [
+        "VM host:" hostName
+        "Address:" sshPolicy.targets.${name}.HostName
+        "TAP interface:" "ae-${name}"
+        "Configured CPUs:" (toString vm.cpus)
+        "Configured memory:" "${toString vm.memoryMiB} MiB"
+        "Disk image:" "/var/lib/workstation-vms/${name}/system.qcow2"
+        "Installation size:" "${toString vm.storageMiB} MiB"
+        "Shared folders:" (if vm.shares == {} then "none" else "")
+      ] ++ lib.concatLists (lib.mapAttrsToList (tag: share: [
+        "  ${tag}:" "${share.source} -> ${share.destination} (${share.access})"
+      ]) vm.shares)
+    else
     [
       "Physical host:"
       hostName
@@ -81,12 +104,19 @@ pkgs.writeShellApplication {
     pkgs.systemd
     pkgs.openssh
     pkgs.coreutils
+    pkgs.nix
     pkgs.gnugrep
   ];
   text = ''
+    vm_unit() {
+      case "$1" in
+        ${lib.concatMapStringsSep "\n" (name: "${name}) echo workstation-vm-${name}.service ;;") (builtins.attrNames machines)}
+        *) echo "microvm@$1.service" ;;
+      esac
+    }
     environment_status() {
       local state
-      state=$(systemctl show "microvm@$1.service" --property=ActiveState --value) || return
+      state=$(systemctl show "$(vm_unit "$1")" --property=ActiveState --value) || return
       case "$state" in
         active) echo running ;;
         inactive) echo stopped ;;
@@ -109,14 +139,34 @@ pkgs.writeShellApplication {
       exit 0
     fi
     if (( $# == 0 )); then
-      echo 'usage: agent-env list | agent-env {start|stop|restart|delete|status|details|ssh|ssh-operator|public-ssh-key|public-age-key|trust-host-key} [NAME] [-- remote command...]' >&2
+      echo 'usage: agent-env list | agent-env {create|start|stop|restart|delete|status|details|ssh|ssh-operator|switch|update|public-ssh-key|public-age-key|trust-host-key} [--user USER] [NAME] [-- remote command...]' >&2
       exit 2
     fi
     action=$1; shift
     case "$action" in
-      start|stop|restart|delete|status|details|ssh|ssh-operator|public-ssh-key|public-age-key|trust-host-key) ;;
+      create|start|stop|restart|delete|status|details|ssh|ssh-operator|switch|update|public-ssh-key|public-age-key|trust-host-key) ;;
       *) echo "Unknown operation: $action" >&2; exit 2 ;;
     esac
+    login=""
+    flake=${lib.escapeShellArg bootstrapFlake}
+    parse_options() {
+      while (( $# )); do
+        case "$1" in
+          --user|-l)
+            [[ ''${2:-} =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]] || { echo "Expected a login name" >&2; exit 2; }
+            login=$2 ;;
+          --flake)
+            [[ $action == create && -n ''${2:-} ]] || { echo "Use --flake PATH with create" >&2; exit 2; }
+            flake=$2 ;;
+          *) break ;;
+        esac
+        shift 2
+        consumed=$((consumed + 2))
+      done
+    }
+    consumed=0
+    parse_options "$@"
+    shift "$consumed"
     if (( $# == 0 )) || [[ "$1" == -- ]]; then
       name=${lib.escapeShellArg defaultEnvironment}
       if [[ -z "$name" ]]; then
@@ -126,6 +176,15 @@ pkgs.writeShellApplication {
       fi
     else
       name=$1; shift
+    fi
+    consumed=0
+    parse_options "$@"
+    shift "$consumed"
+    if [[ -n $login ]]; then
+      case "$action" in
+        ssh|switch|update|public-ssh-key|public-age-key) ;;
+        *) echo "--user is not supported for $action" >&2; exit 2 ;;
+      esac
     fi
     if [[ "''${1:-}" == -- ]]; then
       shift
@@ -148,13 +207,28 @@ pkgs.writeShellApplication {
         fi
         ;;
     esac
-    unit="microvm@$name.service"
+    unit=$(vm_unit "$name")
+    disk_vm=false
+    [[ $unit == workstation-vm-* ]] && disk_vm=true
+    if ! $disk_vm; then
+      case "$action" in
+        create|switch|update) echo "$action requires a disk-booted workstation" >&2; exit 2 ;;
+      esac
+    fi
     case "$action" in
+      create)
+        output=$(mktemp -d)
+        trap 'rm -rf "$output"' EXIT
+        nix build --no-write-lock-file --out-link "$output/image" -- "$flake#nixosConfigurations.$name.config.system.build.workstationDisk"
+        ${lib.escapeShellArg sudoCommand} ${lib.getExe diskHelper} create "$name" "$output/image/nixos.qcow2"
+        ;;
       trust-host-key)
+        unit_arg=()
+        if $disk_vm; then unit_arg=("$unit"); fi
         exec ${hostKeyProgram} "$name" ${knownHostsPath} "$host_alias" \
           ${lib.getExe' pkgs.systemd "systemctl"} \
           ${lib.getExe' pkgs.systemd "journalctl"} \
-          ${lib.getExe' pkgs.openssh "ssh-keygen"} ${lib.escapeShellArg sudoCommand}
+          ${lib.getExe' pkgs.openssh "ssh-keygen"} ${lib.escapeShellArg sudoCommand} "''${unit_arg[@]}"
         ;;
       details)
         status=$(environment_status "$name")
@@ -170,7 +244,15 @@ pkgs.writeShellApplication {
           echo 'Runtime blocker: KVM is unavailable; no guest was started.' >&2
           exit 1
         fi
-        ${lib.escapeShellArg sudoCommand} ${stateHelper} "$action" "$name"
+        if $disk_vm; then
+          if ! ${lib.escapeShellArg sudoCommand} test -f "/var/lib/workstation-vms/$name/system.qcow2"; then
+            echo "Missing disk. Run agent-env create $name." >&2
+            exit 1
+          fi
+          ${lib.escapeShellArg sudoCommand} systemctl "$action" "$unit"
+        else
+          ${lib.escapeShellArg sudoCommand} ${stateHelper} "$action" "$name"
+        fi
         # QEMU's service is simple: active alone is not guest readiness.
         # First boot seeds the complete development closure on private disk.
         deadline=$((SECONDS + 600))
@@ -190,18 +272,23 @@ pkgs.writeShellApplication {
         ;;
       stop) exec ${lib.escapeShellArg sudoCommand} systemctl stop "$unit" ;;
       delete)
+        if $disk_vm; then exec ${lib.escapeShellArg sudoCommand} ${lib.getExe diskHelper} delete "$name"; fi
         exec ${lib.escapeShellArg sudoCommand} ${stateHelper} delete "$name"
         ;;
       status) exec systemctl status "$unit" ;;
-      ssh|ssh-operator|public-ssh-key|public-age-key)
-        ssh_user=${lib.escapeShellArg sshPolicy.user}
+      ssh|ssh-operator|switch|update|public-ssh-key|public-age-key)
+        if $disk_vm; then
+          ssh_user="''${login:-$(id -un)}"
+        else
+          ssh_user="''${login:-${sshPolicy.user}}"
+        fi
         tty_args=()
         if [[ "$action" == ssh-operator ]]; then
           case "$name" in
             ${lib.concatMapStringsSep "\n" (name: "${name}) operator_enabled=yes ;;") operatorNames}
             *) operator_enabled=no ;;
           esac
-          if [[ "$operator_enabled" != yes ]]; then
+          if ! $disk_vm && [[ "$operator_enabled" != yes ]]; then
             echo "Operator login is not enabled for $name; configure workstation.agentEnvironment.operatorAuthorizedKeys first." >&2
             exit 2
           fi
@@ -211,8 +298,9 @@ pkgs.writeShellApplication {
           fi
         fi
         case "$action" in
-          public-ssh-key) set -- 'cat /home/agent/.ssh/id_ed25519.pub' ;;
-          public-age-key) set -- 'age-keygen -y /home/agent/.config/sops/age/keys.txt' ;;
+          public-ssh-key) set -- 'cat ~/.ssh/id_ed25519.pub' ;;
+          public-age-key) set -- 'age-keygen -y ~/.config/sops/age/keys.txt' ;;
+          switch|update) set -- "njust $action" ;;
         esac
         known_hosts=${knownHostsPath}
         if [[ -e "$known_hosts" && ( ! -f "$known_hosts" || ! -r "$known_hosts" ) ]]; then

@@ -46,19 +46,19 @@ pkgs.testers.runNixOSTest {
       };
     };
     guest = { config, nodes, ... }: {
-      imports = [ ../nixos/agent-services.nix ];
-      networking.hostName = "agent-test";
+      imports = [ workstation.nixosModules.dev ];
+      networking.hostName = "workstation";
       virtualisation.memorySize = 768;
-      users.groups.agent.gid = 1000;
-      users.users.agent = {
+      users.users.builder.isNormalUser = true;
+      users.users.developer = {
         isNormalUser = true;
         uid = 1000;
-        group = "agent";
       };
-      workstation.agentEnvironment.services = {
+      workstation.privateHttps = {
+        publishers = [ "developer" "builder" ];
         enable = true;
         acmeEmail = "operator@example.test";
-        baseDomain = "envs.example.test";
+        baseHostname = "dev.envs.example.test";
         vpnInterfaces = [
           "tailscale0"
           "wt0"
@@ -121,21 +121,21 @@ pkgs.testers.runNixOSTest {
       systemd.services.fixture-http = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
-          User = "agent";
+          User = "developer";
           ExecStart = "${python}/bin/python3 -m http.server 3000 --bind 127.0.0.1 --directory ${web "first-backend"}";
         };
       };
       systemd.services.fixture-replacement = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
-          User = "agent";
+          User = "developer";
           ExecStart = "${python}/bin/python3 -m http.server 3001 --bind 127.0.0.1 --directory ${web "replacement-backend"}";
         };
       };
       systemd.services.fixture-websocket = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
-          User = "agent";
+          User = "developer";
           ExecStart = "${python}/bin/python3 ${websocket}";
         };
       };

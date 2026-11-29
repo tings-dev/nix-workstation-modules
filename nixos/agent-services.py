@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import pwd
 import re
 import socket
 import ssl
@@ -220,6 +221,7 @@ def serve(config):
         or os.environ.get("LISTEN_FDS") != "1"
     ):
         raise ValueError("registration service requires its systemd socket")
+    publishers = {pwd.getpwnam(name).pw_uid for name in config["publishers"]}
     registry = Registry(config)
     with socket.socket(fileno=3) as listener:
         if address := os.environ.get("NOTIFY_SOCKET"):
@@ -239,8 +241,8 @@ def serve(config):
                             socket.SOL_SOCKET, socket.SO_PEERCRED, 12
                         ),
                     )
-                    if uid not in (0, config["agentUid"]):
-                        raise ValueError("only the agent account may register services")
+                    if uid != 0 and uid not in publishers:
+                        raise ValueError("account is not a configured publisher")
                     with connection.makefile("rb") as stream:
                         response = {
                             "ok": True,

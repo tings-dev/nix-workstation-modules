@@ -2,11 +2,11 @@ import json
 import shlex
 
 
-namespace = "agent-test.envs.example.test"
+namespace = "dev.envs.example.test"
 
 
-def agent(command):
-    return "su -s /bin/sh agent -c " + shlex.quote(command)
+def publisher(command, user="developer"):
+    return f"su -s /bin/sh {user} -c " + shlex.quote(command)
 
 
 def trust_pebble():
@@ -48,8 +48,8 @@ guest.wait_for_unit("agent-services")
 guest.wait_for_unit("traefik")
 
 with subtest("Register before issuance and reject fallback TLS"):
-    assert guest.succeed(agent("agent-service register web --port 3000")).strip() == f"https://web.{namespace}"
-    guest.fail(agent("agent-service status"))
+    assert guest.succeed(publisher("agent-service register web --port 3000")).strip() == f"https://web.{namespace}"
+    guest.fail(publisher("agent-service status"))
     guest.fail(curl())
     # Even disabling validation must not turn a generated default cert into a
     # usable route while the wildcard is missing (strict SNI).
@@ -61,7 +61,7 @@ with subtest("Register before issuance and reject fallback TLS"):
     acme.succeed("nft delete table inet fixture_outage")
     trust_pebble()
     guest.succeed("systemctl restart traefik")
-    guest.wait_until_succeeds(agent("agent-service status"), timeout=120)
+    guest.wait_until_succeeds(publisher("agent-service status"), timeout=120)
     guest.wait_until_succeeds(curl() + " | grep first-backend")
 
 with subtest("Private files, socket authentication and request validation"):
@@ -72,24 +72,25 @@ with subtest("Private files, socket authentication and request validation"):
         "/run/agent-services-fixture/exec-path",
         "/run/credentials/traefik.service/EXEC_PATH",
     ]:
-        guest.fail(agent(f"cat {path}"))
-    guest.fail("setpriv --reuid=65534 --regid=1000 --clear-groups /run/current-system/sw/bin/agent-service list")
-    original = guest.succeed(agent("agent-service --json list"))
+        guest.fail(publisher(f"cat {path}"))
+    guest.fail("setpriv --reuid=65534 --regid=$(getent group workstation-publishers | cut -d: -f3) --clear-groups /run/current-system/sw/bin/agent-service list")
+    original = guest.succeed(publisher("agent-service --json list"))
+    assert guest.succeed(publisher("agent-service --json list", "builder")) == original
     for command in [
         "agent-service register ../web --port 3000",
         "agent-service register web.other-domain --port 3000",
         "agent-service register web --port 443",
         "agent-service register web --port 65536",
     ]:
-        guest.fail(agent(command))
-    assert guest.succeed(agent("agent-service --json list")) == original
+        guest.fail(publisher(command))
+    assert guest.succeed(publisher("agent-service --json list")) == original
     guest.fail("nc -z -w 1 127.0.0.1 8080")
     guest.fail("nc -z -w 1 127.0.0.1 80")
 
 with subtest("Replacement, WebSockets, errors and removal"):
-    guest.succeed(agent("agent-service register web --port 3001"))
+    guest.succeed(publisher("agent-service register web --port 3001"))
     guest.wait_until_succeeds(curl() + " | grep replacement-backend")
-    guest.succeed(agent("agent-service register socket --port 3002"))
+    guest.succeed(publisher("agent-service register socket --port 3002"))
     guest.wait_until_succeeds(
         "python3 - <<'PY'\n"
         "import socket, ssl\nfrom websockets.sync.client import connect\n"
@@ -99,11 +100,11 @@ with subtest("Replacement, WebSockets, errors and removal"):
     )
     guest.succeed("systemctl stop fixture-replacement")
     guest.wait_until_succeeds(curl().replace("-fsS", "-sS -o /dev/null -w '%{http_code}'") + " | grep '^502$'")
-    assert len(json.loads(guest.succeed(agent("agent-service --json list")))) == 2
-    guest.succeed(agent("agent-service unregister web"))
-    guest.succeed(agent("agent-service unregister web"))
+    assert len(json.loads(guest.succeed(publisher("agent-service --json list")))) == 2
+    guest.succeed(publisher("agent-service unregister web"))
+    guest.succeed(publisher("agent-service unregister web"))
     guest.wait_until_succeeds(curl().replace("-fsS", "-sS -o /dev/null -w '%{http_code}'") + " | grep '^404$'")
-    guest.succeed(agent("agent-service register web --port 3000"))
+    guest.succeed(publisher("agent-service register web --port 3000"))
 
 with subtest("Only declared VPN interfaces accept incoming HTTPS"):
     for ns, iface, subnet in [("ts", "tailscale0", "100.80.0"), ("nb", "wt0", "10.255.0"), ("rogue", "rogue0", "192.0.2")]:
@@ -130,7 +131,7 @@ with subtest("Automatic renewal and renewal failure preserve a valid cert"):
     outage()
     guest.succeed("systemctl restart traefik")
     guest.wait_until_succeeds("journalctl -u traefik --since '-30 seconds' | grep -i 'renew.*error\|error.*renew\|unable to renew'", timeout=30)
-    guest.succeed(agent("agent-service status"))
+    guest.succeed(publisher("agent-service status"))
     guest.succeed(curl() + " | grep first-backend")
     assert serial() == old_serial
     acme.succeed("nft delete table inet fixture_outage")
@@ -140,20 +141,20 @@ with subtest("Automatic renewal and renewal failure preserve a valid cert"):
         "| base64 -d | openssl x509 -noout -serial)\" != " + shlex.quote(old_serial.strip()),
         timeout=120,
     )
-    guest.wait_until_succeeds(agent("agent-service status"))
+    guest.wait_until_succeeds(publisher("agent-service status"))
 
 with subtest("Broker and VM restarts preserve registrations and ACME state"):
-    expected = guest.succeed(agent("agent-service --json list"))
+    expected = guest.succeed(publisher("agent-service --json list"))
     account = guest.succeed("jq -r '.letsencrypt.Account.PrivateKey' /var/lib/traefik/acme.json | sha256sum")
     guest.succeed("systemctl restart agent-services")
-    assert guest.succeed(agent("agent-service --json list")) == expected
+    assert guest.succeed(publisher("agent-service --json list")) == expected
     guest.wait_for_unit("traefik")
-    guest.wait_until_succeeds(agent("agent-service status"), timeout=30)
+    guest.wait_until_succeeds(publisher("agent-service status"), timeout=30)
     guest.shutdown()
     guest.start()
     guest.wait_for_unit("traefik")
     trust_pebble()
-    guest.wait_until_succeeds(agent("agent-service status"), timeout=120)
-    assert guest.succeed(agent("agent-service --json list")) == expected
+    guest.wait_until_succeeds(publisher("agent-service status"), timeout=120)
+    assert guest.succeed(publisher("agent-service --json list")) == expected
     assert guest.succeed("jq -r '.letsencrypt.Account.PrivateKey' /var/lib/traefik/acme.json | sha256sum") == account
     guest.wait_until_succeeds(curl() + " | grep first-backend")

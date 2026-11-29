@@ -71,14 +71,31 @@ class Commands(unittest.TestCase):
                     self.assertIn(f"HostKeyAlias=agent-env-{name}", operations[0])
                     self.assertEqual("-t" in operations[0], action == "ssh-operator")
                     public_commands = {
-                        "public-ssh-key": "cat /home/agent/.ssh/id_ed25519.pub",
-                        "public-age-key": "age-keygen -y /home/agent/.config/sops/age/keys.txt",
+                        "public-ssh-key": "cat ~/.ssh/id_ed25519.pub",
+                        "public-age-key": "age-keygen -y ~/.config/sops/age/keys.txt",
                     }
                     if action in public_commands:
                         self.assertEqual(operations[0][-1], public_commands[action])
 
     def test_single_environment_is_the_default_for_every_action(self):
         self.check_target("single", "work", 101)
+
+    def test_workstation_actions_use_guest_commands_and_caller_account(self):
+        caller = pwd.getpwuid(os.getuid()).pw_name
+        for action, command in {
+            "switch": "njust switch",
+            "update": "njust update",
+            "public-ssh-key": "cat ~/.ssh/id_ed25519.pub",
+            "public-age-key": "age-keygen -y ~/.config/sops/age/keys.txt",
+        }.items():
+            with self.subTest(action=action):
+                _, operations = self.call("workstation", action)
+                self.assertEqual(operations[0][-2:], [f"{caller}@10.83.101.2", command])
+                _, operations = self.call("workstation", action, "work", "--user", "demo")
+                self.assertEqual(operations[0][-2:], ["demo@10.83.101.2", command])
+        result, operations = self.call("workstation", "details")
+        self.assertIn("workstation-vm-work.service", operations[0])
+        self.assertIn("/var/lib/workstation-vms/work/system.qcow2", result.stdout)
 
     def ssh_settings(self, args):
         result = subprocess.run([FIXTURES["ssh"], "-G", *args], env=self.env,

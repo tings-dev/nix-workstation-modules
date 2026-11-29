@@ -24,8 +24,8 @@ def invocation(systemctl, unit):
     return identity
 
 
-def console_key(name, systemctl, journalctl, sudo):
-    unit = f"microvm@{name}.service"
+def console_key(name, systemctl, journalctl, sudo, unit=None):
+    unit = unit or f"microvm@{name}.service"
     identity = invocation(systemctl, unit)
     # Inherit stderr so sudo can display its authentication prompt. Only the
     # console text is captured, and the query is restricted to this boot/unit.
@@ -103,12 +103,13 @@ def save_key(known_hosts, alias, key, ssh_keygen):
     return True
 
 
-def trust(name, known_hosts, alias, systemctl, journalctl, ssh_keygen, sudo):
+def trust(name, known_hosts, alias, systemctl, journalctl, ssh_keygen, sudo,
+          unit=None):
     if re.fullmatch(r"[a-z][a-z0-9-]{0,11}", name) is None:
         raise ValueError("invalid agent environment name")
     if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", alias) is None:
         raise ValueError("invalid SSH host-key alias")
-    key = console_key(name, systemctl, journalctl, sudo)
+    key = console_key(name, systemctl, journalctl, sudo, unit)
     # Validate the key itself before creating or modifying any trust files.
     fingerprint = subprocess.run(
         [ssh_keygen, "-l", "-f", "/dev/stdin"],
@@ -123,7 +124,7 @@ def trust(name, known_hosts, alias, systemctl, journalctl, ssh_keygen, sudo):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 8:
+        if len(sys.argv) not in (8, 9):
             raise ValueError(
                 "expected NAME KNOWN_HOSTS HOST_KEY_ALIAS "
                 "SYSTEMCTL JOURNALCTL SSH_KEYGEN SUDO"

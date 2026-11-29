@@ -46,6 +46,9 @@ let
           {
             networking.hostName = "laptop";
             workstation.agentEnvironments = environments;
+            workstation.virtualMachines = lib.optionalAttrs (environments == {}) {
+              work.linkId = 101;
+            };
             workstation.agentSSH.unattendedIdentity = unattendedIdentity;
             programs.ssh.systemd-ssh-proxy.enable = false;
             system.stateVersion = "26.05";
@@ -65,6 +68,7 @@ let
     };
   fixtures = pkgs.writeText "agent-environment-command-fixtures.json" (
     builtins.toJSON {
+      workstation = helper {} null;
       single = helper { work = guest "work" 101; } null;
       unattended = helper { work = guest "work" 101; } ".ssh/fixture.pub";
       matching = helper {

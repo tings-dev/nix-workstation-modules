@@ -114,6 +114,10 @@
     in
     {
       nixosModules = {
+        workstation-vm = ./nixos/workstation-vm.nix;
+        workstation-keys = ./nixos/features/workstation-keys.nix;
+        private-https = ./nixos/features/private-https.nix;
+        workstation-vpn = ./nixos/features/workstation-vpn.nix;
         agent-environment = modules.load ./nixos/agent-environment.nix;
         agent-environments = modules.load ./nixos/features/agent-environments.nix;
         common = ./nixos/common.nix;

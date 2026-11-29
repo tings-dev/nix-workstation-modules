@@ -40,14 +40,14 @@ let
   c = enabled { };
   valid = changes: builtins.all (a: a.assertion) (enabled changes).assertions;
 in
-assert !fixture.options.workstation.agentEnvironment.services.enable.default;
+assert !fixture.config.workstation.agentEnvironment.services.enable;
 assert !disabled.services.traefik.enable;
 assert !(disabled.systemd.sockets ? agent-services);
 assert valid { };
 assert !(valid { acmeEmail = null; });
 assert c.users.users.agent.extraGroups == [ ];
 assert c.systemd.services.agent-services.serviceConfig.User == "agent-services";
-assert c.systemd.sockets.agent-services.socketConfig.SocketGroup == "agent";
+assert c.systemd.sockets.agent-services.socketConfig.SocketGroup == "workstation-publishers";
 assert c.systemd.sockets.agent-services.socketConfig.SocketMode == "0660";
 assert
   c.systemd.services.traefik.serviceConfig.LoadCredential

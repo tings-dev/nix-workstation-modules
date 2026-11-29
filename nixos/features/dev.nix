@@ -2,6 +2,8 @@
 { config, lib, pkgs, ... }:
 
 {
+  imports = [ ./private-https.nix ];
+
   environment.systemPackages = with pkgs; [
     gcc
     gnumake

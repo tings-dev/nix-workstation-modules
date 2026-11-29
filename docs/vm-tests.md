@@ -44,6 +44,12 @@ and accounting for any retained test artifacts in the handoff.
 
 ## Runtime coverage
 
+### Self-managed workstations
+
+`nix build --no-link .#checks.x86_64-linux.workstation-vm-runtime` exercises the disk-booted launcher on a disposable nested KVM host. It creates a disk, rejects a second creation, pins the server key, selects a different kernel from inside the guest, and cold-boots it while checking user data and keys. It then grants a writable folder, verifies a guest edit on the host, withdraws the export, and tests explicit disk deletion. The offline fixture supplies the installation image through a local flake.
+
+`agent-services-runtime` exercises the development module on an ordinary workstation configuration with two publishers, a configurable service hostname, and a local ACME server. The remaining agent VM lifecycle checks below cover the legacy MicroVM configuration.
+
 ### Lifecycle and development
 
 The network runtime check boots a disposable NixOS physical host with nested KVM and

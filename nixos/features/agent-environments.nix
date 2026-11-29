@@ -7,8 +7,10 @@
 }:
 let
   guests = config.workstation.agentEnvironments;
-  names = builtins.attrNames guests;
-  linkId = name: guests.${name}.config.workstation.agentEnvironment.linkId;
+  machines = config.workstation.virtualMachines;
+  names = builtins.attrNames (guests // machines);
+  legacyNames = builtins.attrNames guests;
+  linkId = name: if machines ? ${name} then machines.${name}.linkId else guests.${name}.config.workstation.agentEnvironment.linkId;
   taps = map (name: "ae-${name}") names;
   tapSet = lib.concatMapStringsSep ", " (tap: ''"${tap}"'') taps;
   network = config.workstation.agentNetwork;
@@ -73,17 +75,23 @@ let
     exec ${stateProgram} ${stateManifest} "$@"
   '';
   helper = pkgs.callPackage ../../pkgs/agent-env.nix {
-    inherit guests sshPolicy stateHelper hostKeyProgram;
+    inherit guests machines sshPolicy stateHelper hostKeyProgram;
     inherit (config.networking) hostName;
     vmStateDir = config.microvm.stateDir;
+    bootstrapFlake = config.workstation.agentBootstrapFlake;
   };
 in
 {
-  imports = [ inputs.microvm.nixosModules.host ];
+  imports = [ inputs.microvm.nixosModules.host ../workstation-vm-host.nix ];
   options.workstation.agentEnvironments = lib.mkOption {
     type = lib.types.attrsOf lib.types.unspecified;
     default = { };
     description = "Explicit, already evaluated guest hosts deployed here.";
+  };
+  options.workstation.agentBootstrapFlake = lib.mkOption {
+    type = lib.types.str;
+    default = ".";
+    description = "Personal flake used by agent-env create, overridable with --flake.";
   };
   options.workstation.agentSSH.unattendedIdentity = lib.mkOption {
     type = lib.types.nullOr lib.types.str;
@@ -102,7 +110,7 @@ in
       description = "Additional protected IPv4 CIDRs, including any publicly addressed LANs or routed internal resources. Private and special-use ranges are always denied.";
     };
   };
-  config = lib.mkIf (guests != { }) {
+  config = lib.mkIf (names != [ ]) {
     assertions = [
       {
         assertion = builtins.all (
@@ -124,7 +132,7 @@ in
         assertion = builtins.all (
           name:
           builtins.match "[a-z][a-z0-9-]{0,11}" name != null
-          && guests.${name}.config.networking.hostName == name
+          && (!(guests ? ${name}) || (!(machines ? ${name}) && guests.${name}.config.networking.hostName == name))
         ) names;
         message = "Agent environment names must match the guest hostname and fit a 15-character TAP name (ae- plus up to 12 characters).";
       }
@@ -138,16 +146,17 @@ in
       name: target:
       target // sshPolicy.options // {
         order = lib.mkDefault (1000 + linkId name);
-        User = sshPolicy.user;
+
         UserKnownHostsFile = "~/${sshPolicy.knownHostsFile}";
       }
+      // lib.optionalAttrs (guests ? ${name}) { User = sshPolicy.user; }
       // lib.optionalAttrs (sshPolicy.identityFile != null) {
         IdentityFile = "~/${sshPolicy.identityFile}";
         IdentityAgent = "/run/user/%i/${sshPolicy.identitySocket}";
       }
     ) sshPolicy.targets;
     systemd.services =
-      lib.genAttrs (map (name: "microvm@${name}") names) (_: {
+      lib.genAttrs (map (name: "microvm@${name}") legacyNames) (_: {
         # Stop guests before removing enforcement, and refuse startup without it.
         bindsTo = [ "nftables.service" ];
         after = [ "nftables.service" ];
@@ -167,7 +176,7 @@ in
               UMask = "0077";
             };
           }
-        ) names
+        ) legacyNames
       );
     boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
     environment.systemPackages = [ helper ];

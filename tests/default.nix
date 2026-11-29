@@ -15,6 +15,7 @@ let
   integrated = workstation.lib.mkHost ./nixos.nix;
 in
 {
+  workstation-vm-runtime = import ./workstation-vm-runtime.nix { inherit workstation pkgs; };
   agent-environment-contracts = import ./agent-environments.nix { inherit workstation pkgs; };
   agent-environment-commands = import ./agent-environment-commands.nix { inherit workstation pkgs; };
   agent-environment-state = import ./agent-environment-state.nix { inherit pkgs; };
