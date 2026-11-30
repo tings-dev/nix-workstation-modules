@@ -76,3 +76,40 @@ agent-env switch agent-ant
 Use `create --flake PATH NAME` to select a different checkout. Creation builds a bootable GRUB/QEMU image as the caller and installs an independent writable copy in `/var/lib/workstation-vms/NAME/system.qcow2`. Each disk contains its own Nix store. Starting an installed workstation requires neither the checkout nor its seed image. To reinstall, explicitly run `agent-env delete NAME` before `create`. Deletion stops that VM and removes its private disk.
 
 During transition, stop the old agent VM before switching its host configuration. Legacy disks under `/var/lib/microvms` are independent of the new disks. A fresh installation generates new identities. Review the new server key on the host console and remove the previous SSH pin for that VM before trusting the replacement.
+
+## Bootstrap a standalone home for `agent`
+
+The personal flake declares the unprivileged `agent` account, its private home and workspace, and incoming SSH keys. Give it ordinary Nix daemon access. Keep the workstation configuration checkout used for privileged rebuilds outside any folder writable by `agent`.
+
+1. Configure guest-local SSH key generation for `agent`, then apply the personal flake on the guest as the administrator. With the `workstation-keys` module, add `agent` to `workstation.generatedKeys.users`. The guest keeps the private key in `/home/agent/.ssh` on its persistent disk.
+2. After trusting the VM's SSH host key, retrieve the agent account's outgoing public key from the VM host.
+
+   ```sh
+   agent-env public-ssh-key --user agent agent-ant
+   ```
+
+   Add the public key as an authentication key to the dedicated GitHub account with access to the private home configuration repository. [Add an SSH key to a GitHub account](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/adding-a-new-ssh-key-to-your-github-account)
+3. Seed the repository with a locked flake exporting `homeConfigurations.agent` for `/home/agent`, with `programs.home-manager.enable = true`. The [standalone example](../examples/standalone) shows the `workstation.lib.mkHome` wiring.
+4. Open an SSH session with `agent-env ssh --user agent agent-ant`. Save the verified Git host key in the agent account's `~/.ssh/known_hosts`. [GitHub SSH host keys](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)
+
+Run the following in a POSIX shell as `agent` once the GitHub key is enrolled. Replace `OWNER` with the repository owner. The command reuses an existing checkout after checking its origin.
+
+```sh
+(
+  set -eu
+  remote='git@github.com:OWNER/agent-home.git'
+  checkout="$HOME/.config/home-manager"
+  if [ ! -e "$checkout" ]; then
+    git clone "$remote" "$checkout"
+  fi
+  cd "$checkout"
+  if [ "$(git remote get-url origin)" != "$remote" ]; then
+    printf '%s\n' "Unexpected Git remote for $checkout" >&2
+    exit 1
+  fi
+  activation=$(nix build --no-link --print-out-paths .#homeConfigurations.agent.activationPackage)
+  "$activation/activate"
+)
+```
+
+For later changes, edit the checkout as `agent` and run `home-manager switch --flake ~/.config/home-manager#agent` without sudo. Commit and push changes to back them up. Ordinary reboots use the installed generation. If you replace the VM disk, remove the old authentication key from GitHub, enroll the newly generated public key, and repeat the bootstrap from the backed-up repository.
