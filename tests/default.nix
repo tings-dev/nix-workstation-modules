@@ -35,6 +35,8 @@ in
   syncthing-runtime = import ./syncthing.nix { inherit workstation pkgs; };
   atuin-runtime = import ./atuin.nix { inherit workstation pkgs; };
   standalone-home = (workstation.lib.mkHome ../examples/standalone/home.nix).activationPackage;
-  standalone-workstation-home = standalone.activationPackage;
+  standalone-workstation-home =
+    assert builtins.elem pkgs.quickshell standalone.config.home.packages;
+    standalone.activationPackage;
   integrated-system = integrated.config.system.build.toplevel;
 }

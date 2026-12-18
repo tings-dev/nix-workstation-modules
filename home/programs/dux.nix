@@ -25,6 +25,9 @@
   };
 
   config = {
+    # Nixpkgs Dux 2.1.2 still launches qs, while newer DMS modules assume an embedded runtime.
+    home.packages = [ pkgs.quickshell ];
+
     programs.dank-material-shell = {
       enable = true;
       systemd.enable = true;
