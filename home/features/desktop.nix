@@ -2,6 +2,21 @@
 modules:
 { pkgs, ... }:
 
+let
+  # Electron recognises a keyring only in GNOME, KDE and Xfce sessions. Under
+  # Sway it finds none, and Element offers to store its database key with
+  # weaker encryption. Point it at the Secret Service instead. Wrapping keeps
+  # the cached build, and the desktop entry finds the wrapper on PATH.
+  elementDesktop = pkgs.symlinkJoin {
+    inherit (pkgs.element-desktop) name meta;
+    paths = [ pkgs.element-desktop ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      wrapProgram $out/bin/element-desktop \
+        --add-flags --password-store=gnome-libsecret
+    '';
+  };
+in
 {
   imports = [
     (modules.load ../theme.nix)
@@ -47,7 +62,7 @@ modules:
     # covers what it still lacks, such as threads, spaces management and
     # cross-signing setup.
     fractal
-    element-desktop
+    elementDesktop
 
     # Graphical file manager; GVFS and dconf support belong to the system
     # feature in nixos/features/desktop.nix.
