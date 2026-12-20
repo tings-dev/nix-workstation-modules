@@ -43,6 +43,12 @@ modules:
     # Everyday calculations and unit conversions.
     gnome-calculator
 
+    # Matrix clients. Fractal is the native GTK4 one that Stylix themes; Element
+    # covers what it still lacks, such as threads, spaces management and
+    # cross-signing setup.
+    fractal
+    element-desktop
+
     # Graphical file manager; GVFS and dconf support belong to the system
     # feature in nixos/features/desktop.nix.
     nautilus
