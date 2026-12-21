@@ -158,6 +158,12 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
     def status(self):
         return json.loads((self.state / "status.json").read_text())
 
+    def metrics(self):
+        """Samples of metrics.prom: series as written, mapped to its value."""
+        lines = (self.state / "metrics.prom").read_text().splitlines()
+        return {series: float(value) for series, value in
+                (line.rsplit(" ", 1) for line in lines if not line.startswith("#"))}
+
     def roots(self):
         """Every link below roots/ and where it points."""
         if not (self.state / "roots").exists():
@@ -310,6 +316,62 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.assertEqual(status["update"], "failed")
         self.assertEqual(status["status"], "failed")
         self.assertIsNone(status["pushed_commit"])
+
+    def test_metrics_report_each_host_and_the_published_commit(self):
+        self.invoke(LOCK_VERSION="one")
+        head = self.remote_git("rev-parse", "main")
+        metrics = self.metrics()
+        self.assertEqual(metrics["workstation_builder_run_success"], 1)
+        self.assertEqual(metrics['workstation_builder_host_build_success{host="ant"}'], 1)
+        self.assertEqual(metrics['workstation_builder_host_build_success{host="gear"}'], 1)
+        self.assertEqual(metrics[f'workstation_builder_published_info{{revision="{head}"}}'], 1)
+        finished = metrics["workstation_builder_last_run_timestamp_seconds"]
+        self.assertGreater(finished, 1_700_000_000)
+        self.assertEqual(metrics["workstation_builder_last_success_timestamp_seconds"], finished)
+        self.assertEqual(metrics['workstation_builder_host_last_success_timestamp_seconds{host="ant"}'], finished)
+        self.assertEqual((self.state / "metrics.prom").stat().st_mode & 0o777, 0o644)
+        text = (self.state / "metrics.prom").read_text()
+        self.assertIn("# TYPE workstation_builder_host_build_success gauge\n", text)
+        self.assertTrue(text.endswith("\n"))
+
+    def test_metrics_keep_the_last_success_through_a_failed_run(self):
+        self.invoke(LOCK_VERSION="one")
+        published = self.remote_git("rev-parse", "main")
+        first = self.metrics()
+        success = self.status()["last_success"]
+        self.invoke(success=False, LOCK_VERSION="two", FAIL_HOSTS="ant")
+        metrics = self.metrics()
+        self.assertEqual(metrics["workstation_builder_run_success"], 0)
+        self.assertEqual(metrics['workstation_builder_host_build_success{host="ant"}'], 0)
+        self.assertEqual(metrics['workstation_builder_host_build_success{host="gear"}'], 1)
+        self.assertEqual(metrics["workstation_builder_last_success_timestamp_seconds"],
+                         first["workstation_builder_last_success_timestamp_seconds"])
+        self.assertEqual(metrics['workstation_builder_host_last_success_timestamp_seconds{host="ant"}'],
+                         first['workstation_builder_host_last_success_timestamp_seconds{host="ant"}'])
+        self.assertEqual(metrics[f'workstation_builder_published_info{{revision="{published}"}}'], 1)
+        after = self.status()["last_success"]
+        self.assertEqual(after["finished_at"], success["finished_at"])
+        self.assertEqual(after["commit"], published)
+        self.assertEqual(after["hosts"]["ant"], success["hosts"]["ant"])
+
+    def test_metrics_of_a_run_that_never_succeeded_have_no_success_time(self):
+        self.invoke(success=False, LOCK_VERSION="one", FAIL_HOSTS="ant gear")
+        metrics = self.metrics()
+        self.assertEqual(metrics["workstation_builder_run_success"], 0)
+        self.assertNotIn("workstation_builder_last_success_timestamp_seconds", metrics)
+        self.assertFalse([series for series in metrics if series.startswith("workstation_builder_published_info")])
+        self.assertFalse([series for series in metrics if "host_last_success" in series])
+
+    def test_unchanged_lock_reports_the_built_commit_as_published(self):
+        base = self.remote_git("rev-parse", "main")
+        self.invoke()
+        self.assertEqual(self.metrics()[f'workstation_builder_published_info{{revision="{base}"}}'], 1)
+
+    def test_removed_host_leaves_the_metrics(self):
+        self.invoke(LOCK_VERSION="one")
+        self.invoke(LOCK_VERSION="two", HOSTS="gear")
+        self.assertFalse([series for series in self.metrics() if 'host="ant"' in series])
+        self.assertEqual(list(self.status()["last_success"]["hosts"]), ["gear"])
 
     def test_flake_without_hosts_fails(self):
         self.invoke(success=False, HOSTS="")

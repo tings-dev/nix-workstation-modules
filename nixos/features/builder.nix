@@ -70,6 +70,16 @@ in
       defaultText = lib.literalExpression ''"workstation-builder@''${config.networking.hostName}"'';
       description = "Author and committer address of the lock commits.";
     };
+    metricsFile = lib.mkOption {
+      type = lib.types.str;
+      default = "${stateDir}/metrics.prom";
+      readOnly = true;
+      description = ''
+        Where the job leaves the result of its last run as Prometheus text:
+        per host, whether it built and when it last did. Hand it to
+        `workstation.observability.metricFiles` to ship it.
+      '';
+    };
     cache = {
       enable = lib.mkEnableOption "serving the builder's store as a binary cache";
       port = lib.mkOption {
@@ -127,6 +137,13 @@ in
           TimeoutStartSec = "12h";
         };
       };
+
+      # The result file exists before the first run, so whatever ships it
+      # does not report a missing file until then.
+      systemd.tmpfiles.rules = [
+        "d ${stateDir} 0755 ${cfg.user} - -"
+        "f ${cfg.metricsFile} 0644 ${cfg.user} - -"
+      ];
 
       systemd.timers.workstation-builder = lib.mkIf (cfg.schedule != null) {
         wantedBy = [ "timers.target" ];

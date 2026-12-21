@@ -2,6 +2,7 @@
 
 The job never activates a system. The last two published builds of each host
 stay registered as garbage-collector roots so they can be served as a cache.
+Each run leaves its result in status.json and, as Prometheus text, metrics.prom.
 """
 
 import argparse
@@ -43,17 +44,55 @@ def succeeds(*command, cwd):
     return subprocess.run([str(part) for part in command], cwd=cwd).returncode == 0
 
 
-def write_json(path, value):
+def write_file(path, text):
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as stream:
-            stream.write(json.dumps(value, indent=2) + "\n")
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(temporary, 0o644)
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def seconds(timestamp):
+    return int(datetime.fromisoformat(timestamp).timestamp())
+
+
+def is_timestamp(value):
+    try:
+        seconds(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def metrics(status):
+    """The run as Prometheus text, for a textfile collector."""
+    success = status["last_success"]
+    lines = []
+
+    def gauge(name, description, samples):
+        if samples:
+            lines.extend([f"# HELP {name} {description}", f"# TYPE {name} gauge"])
+            lines.extend(f"{name}{labels} {value}" for labels, value in samples)
+
+    gauge("workstation_builder_run_success",
+          "Whether the last run built every host and check and published the lock.",
+          [("", int(status["status"] == "ok"))])
+    gauge("workstation_builder_last_run_timestamp_seconds", "When the last run finished.",
+          [("", seconds(status["finished_at"]))])
+    gauge("workstation_builder_last_success_timestamp_seconds", "When the last successful run finished.",
+          [("", seconds(success["finished_at"]))] if success["finished_at"] else [])
+    gauge("workstation_builder_published_info", "Commit of the last successful run.",
+          [(f'{{revision="{success["commit"]}"}}', 1)] if success["commit"] else [])
+    gauge("workstation_builder_host_build_success", "Whether the host built in the last run.",
+          [(f'{{host="{host}"}}', int(result == "ok")) for host, result in sorted(status["hosts"].items())])
+    gauge("workstation_builder_host_last_success_timestamp_seconds", "When the host last built.",
+          [(f'{{host="{host}"}}', seconds(built)) for host, built in sorted(success["hosts"].items())])
+    return "\n".join(lines) + "\n"
 
 
 def remove(path):
@@ -158,9 +197,24 @@ class Builder:
             if directory.name not in hosts:
                 remove(directory)
 
+    def last_success(self):
+        """What the previous run recorded as last successes, if it is usable."""
+        try:
+            previous = json.loads((self.state / "status.json").read_text())["last_success"]
+            hosts = {host: built for host, built in previous["hosts"].items()
+                     if HOST_NAME.fullmatch(host) and is_timestamp(built)}
+            finished, commit = previous["finished_at"], previous["commit"]
+            if not (is_timestamp(finished) and re.fullmatch(r"[0-9a-f]{7,64}", commit)):
+                finished = commit = None
+            return {"finished_at": finished, "commit": commit, "hosts": hosts}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {"finished_at": None, "commit": None, "hosts": {}}
+
     def run(self):
         status = {"finished_at": None, "base_commit": None, "pushed_commit": None, "update": None,
-                  "hosts": {}, "check": None, "status": "failed", "error": None}
+                  "hosts": {}, "check": None, "status": "failed", "error": None,
+                  "last_success": self.last_success()}
+        hosts = None
         try:
             status["base_commit"] = self.sync()
             print(f"Updating inputs: {self.args.update_command}", flush=True)
@@ -189,8 +243,16 @@ class Builder:
             status["error"] = str(error)
             raise
         finally:
-            status["finished_at"] = now()
-            write_json(self.state / "status.json", status)
+            finished = status["finished_at"] = now()
+            success = status["last_success"]
+            success["hosts"].update({host: finished for host, result in status["hosts"].items() if result == "ok"})
+            if hosts is not None:
+                success["hosts"] = {host: built for host, built in success["hosts"].items() if host in hosts}
+            if status["status"] == "ok":
+                success["finished_at"] = finished
+                success["commit"] = status["pushed_commit"] or status["base_commit"]
+            write_file(self.state / "status.json", json.dumps(status, indent=2) + "\n")
+            write_file(self.state / "metrics.prom", metrics(status))
 
 
 def main():
