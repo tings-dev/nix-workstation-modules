@@ -35,6 +35,23 @@ A host imports one platform and the system half of one profile. Each user on it 
 
 Features under `nixosModules` and `homeModules` remain importable one by one, for a capability that only some hosts need. `nixosModules.workstation-vm` is the earlier name of the `hosted-vm` platform.
 
+### Builder
+
+Import `nixosModules.builder` on the one host that maintains the pinned inputs of a configuration repository. A daily job works in its own clone under `/var/lib/workstation-builder`: it updates `flake.lock`, builds every `nixosConfigurations` system and the flake checks, and commits and pushes the lock only when all of them succeed. It never activates a system. The last two published builds of each host stay registered as garbage-collector roots; a daily collection removes the rest.
+
+```nix
+workstation.builder = {
+  repository = "git@git.example.org:me/my-workstations.git";
+  user = "me"; # its SSH key must be allowed to push
+  cache = {
+    enable = true; # Harmonia on port 5000, on the NetBird interface only
+    signingKeyFile = "/run/secrets/binary-cache-signing-key";
+  };
+};
+```
+
+Start a run by hand with `systemctl start workstation-builder` and read it with `journalctl -u workstation-builder`. The outcome of the last run is in `/var/lib/workstation-builder/status.json`. If the account has run `gh auth login`, the job uses that token for GitHub.
+
 ## Virtual workstations
 
 A VM can use the same `mkHost`, user accounts and feature modules as a physical workstation. The host's `agent-env create` installs its private disk once. Subsequent boots, updates and rollbacks use the guest's own NixOS generations. See the [setup and command guide](docs/agent-workstations.md#installing-and-operating-a-workstation).

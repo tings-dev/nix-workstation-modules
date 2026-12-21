@@ -75,4 +75,32 @@ in
       home-manager.users.fixture = user "terminal-dev";
     }
   ];
+
+  builder = host "fixture-builder" [
+    workstation.nixosPlatforms.proxmox-vm
+    workstation.nixosProfiles.terminal-dev
+    workstation.nixosModules.builder
+    {
+      workstation.generatedKeys.users = [ "fixture" ];
+      workstation.vpn.netbird = {
+        managementURL = "https://netbird.example.invalid";
+        ipv4Network = "100.90.0.0/16";
+      };
+      workstation.privateHttps = {
+        publishers = [ "fixture" ];
+        baseDomain = "envs.example.invalid";
+        acmeEmail = "fixture@example.invalid";
+        dnsCredentialFiles.CF_DNS_API_TOKEN = "/var/lib/fixture-secrets/dns-token";
+      };
+      workstation.builder = {
+        repository = "git@git.example.invalid:fixture/workstations.git";
+        user = "fixture";
+        cache = {
+          enable = true;
+          signingKeyFile = "/var/lib/fixture-secrets/cache-key";
+        };
+      };
+      home-manager.users.fixture = user "terminal-dev";
+    }
+  ];
 }

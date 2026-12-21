@@ -30,6 +30,7 @@ in
   executable-helpers = import ./executable-helpers.nix { inherit pkgs; };
   njust = import ./njust.nix { inherit pkgs; };
   prepared-updates = import ./prepared-updates.nix { inherit pkgs; };
+  workstation-builder = import ./workstation-builder.nix { inherit pkgs; };
   personal-data-runtime = import ./personal-data.nix { inherit workstation pkgs; };
   codex-reset-calendar = import ./codex-reset-calendar.nix { inherit pkgs; };
   identity-routing = import ./identity.nix { inherit workstation pkgs; };
@@ -43,4 +44,16 @@ in
   profile-desktop-dev = profiles.desktop-dev.config.system.build.toplevel;
   profile-terminal-dev = profiles.terminal-dev.config.system.build.toplevel;
   platform-proxmox-vm = profiles.proxmox-terminal-dev.config.system.build.toplevel;
+  feature-builder =
+    let
+      c = profiles.builder.config;
+      job = c.systemd.services.workstation-builder;
+    in
+    assert job.serviceConfig.User == "fixture";
+    assert c.systemd.timers.workstation-builder.timerConfig.OnCalendar == "*-*-* 02:00:00";
+    assert c.services.harmonia.cache.enable;
+    assert builtins.elem 5000 c.networking.firewall.interfaces.wt0.allowedTCPPorts;
+    assert !(builtins.elem 5000 c.networking.firewall.allowedTCPPorts);
+    assert pkgs.lib.hasInfix "tcp dport 5000 drop" c.networking.nftables.tables.workstation-cache.content;
+    c.system.build.toplevel;
 }

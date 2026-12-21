@@ -144,6 +144,7 @@
         craft = ./nixos/features/craft.nix;
         desktop = modules.load ./nixos/features/desktop.nix;
         dev = ./nixos/features/dev.nix;
+        builder = ./nixos/features/builder.nix;
         gitea-runner = ./nixos/features/gitea-runner.nix;
         hardware = ./nixos/features/hardware.nix;
         management = ./nixos/management.nix;

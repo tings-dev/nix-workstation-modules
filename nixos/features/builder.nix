@@ -1,0 +1,173 @@
+# Builder: the one host that updates the pinned inputs, builds every host of a
+# configuration repository and publishes the lock when all of them build. It
+# can also serve what it built as a binary cache. Import on a single host.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.workstation.builder;
+  stateDir = "/var/lib/workstation-builder";
+  job = pkgs.writeShellScript "workstation-builder" ''
+    set -eu
+    # Use the account's GitHub login, when it has one, to stay clear of the
+    # anonymous API rate limit. A token set in nix.conf takes precedence.
+    if configured=$(nix config show access-tokens) &&
+       [[ " $configured " != *" github.com="* ]] &&
+       token=$(GH_PROMPT_DISABLED=1 gh auth token --hostname github.com 2>/dev/null) &&
+       [[ -n $token && $token != *[[:space:]]* ]]; then
+      export NIX_CONFIG="''${NIX_CONFIG:+$NIX_CONFIG$'\n'}extra-access-tokens = github.com=$token"
+    fi
+    exec ${pkgs.python3}/bin/python3 ${../../scripts/workstation-builder.py} \
+      --state-dir ${stateDir} \
+      --repository ${lib.escapeShellArg cfg.repository} \
+      --branch ${lib.escapeShellArg cfg.branch} \
+      --git-name ${lib.escapeShellArg cfg.gitName} \
+      --git-email ${lib.escapeShellArg cfg.gitEmail} \
+      --update-command ${lib.escapeShellArg cfg.updateCommand}
+  '';
+in
+{
+  options.workstation.builder = {
+    repository = lib.mkOption {
+      type = lib.types.str;
+      example = "git@git.example.org:me/my-workstations.git";
+      description = "Git URL of the configuration repository. The job keeps its own clone of it.";
+    };
+    branch = lib.mkOption {
+      type = lib.types.str;
+      default = "main";
+      description = "Branch the job builds and pushes the updated lock to.";
+    };
+    user = lib.mkOption {
+      type = lib.types.str;
+      description = "Account the job runs as. Its SSH key must be allowed to push to the repository.";
+    };
+    schedule = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "*-*-* 02:00:00";
+      description = ''
+        When the job runs, as a systemd calendar expression. With null there is
+        no timer and the job only runs when started by hand:
+        `systemctl start workstation-builder`.
+      '';
+    };
+    updateCommand = lib.mkOption {
+      type = lib.types.str;
+      default = "nix flake update";
+      description = "Shell command that updates flake.lock, run in the job's clone.";
+    };
+    gitName = lib.mkOption {
+      type = lib.types.str;
+      default = "workstation-builder";
+      description = "Author and committer name of the lock commits.";
+    };
+    gitEmail = lib.mkOption {
+      type = lib.types.str;
+      default = "workstation-builder@${config.networking.hostName}";
+      defaultText = lib.literalExpression ''"workstation-builder@''${config.networking.hostName}"'';
+      description = "Author and committer address of the lock commits.";
+    };
+    cache = {
+      enable = lib.mkEnableOption "serving the builder's store as a binary cache";
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 5000;
+        description = "TCP port the cache listens on, as plain HTTP.";
+      };
+      signingKeyFile = lib.mkOption {
+        type = lib.types.path;
+        example = "/run/secrets/binary-cache-signing-key";
+        description = "Runtime path of the private key the cache signs with.";
+      };
+      interfaces = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ "wt0" ];
+        description = "Interfaces the cache accepts connections on. Others are refused.";
+      };
+    };
+  };
+
+  config = lib.mkMerge [
+    {
+      assertions = [
+        {
+          assertion = config.users.users ? ${cfg.user};
+          message = "workstation.builder.user must name a declared account.";
+        }
+      ];
+
+      systemd.services.workstation-builder = {
+        description = "Update pinned inputs, build every host and publish the lock";
+        wants = [ "network-online.target" ];
+        after = [ "network-online.target" ];
+        path = [
+          config.nix.package
+          pkgs.git
+          pkgs.openssh
+          pkgs.gh
+          pkgs.jq
+        ];
+        # A switch must not interrupt a build that is under way.
+        restartIfChanged = false;
+        stopIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          StateDirectory = "workstation-builder";
+          ExecStart = job;
+          Nice = 10;
+          TimeoutStartSec = "12h";
+        };
+      };
+
+      systemd.timers.workstation-builder = lib.mkIf (cfg.schedule != null) {
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = cfg.schedule;
+          Persistent = true;
+        };
+      };
+
+      # Everything the job has not registered as a root goes daily: the last
+      # two published builds of each host stay, as does this host's system.
+      nix.gc = {
+        automatic = lib.mkDefault true;
+        dates = lib.mkDefault "12:00";
+        options = lib.mkDefault "--delete-older-than 14d";
+      };
+    }
+
+    (lib.mkIf cfg.cache.enable {
+      services.harmonia.cache = {
+        enable = true;
+        signKeyPaths = [ cfg.cache.signingKeyFile ];
+        settings.bind = "[::]:${toString cfg.cache.port}";
+      };
+
+      # Refuse the port everywhere else before any other rule can accept it.
+      networking.nftables = {
+        enable = true;
+        flushRuleset = false;
+        tables.workstation-cache = {
+          family = "inet";
+          content = ''
+            chain ingress {
+              type filter hook input priority -10; policy accept;
+              tcp dport ${toString cfg.cache.port} iifname "lo" return
+              ${lib.concatMapStringsSep "\n" (
+                iface: ''tcp dport ${toString cfg.cache.port} iifname "${iface}" return''
+              ) cfg.cache.interfaces}
+              tcp dport ${toString cfg.cache.port} drop
+            }
+          '';
+        };
+      };
+      networking.firewall.interfaces = lib.genAttrs cfg.cache.interfaces (_: {
+        allowedTCPPorts = [ cfg.cache.port ];
+      });
+    })
+  ];
+}
