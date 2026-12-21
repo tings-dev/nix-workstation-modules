@@ -36,6 +36,10 @@ in
     }
     (lib.mkIf enabled {
       services.resolved.enable = true;
+      # The NetBird daemon runs unprivileged and registers its peer DNS with
+      # resolved over D-Bus. Its module grants that through a polkit rule,
+      # which only takes effect when polkit runs; desktops enable it anyway.
+      security.polkit.enable = lib.mkIf cfg.netbird.enable true;
       # Both clients use resolved's per-link DNS instead of competing to replace
       # resolv.conf. Provider policies must use distinct suffixes, no catch-all.
       networking.nftables = {
@@ -46,6 +50,9 @@ in
           content = ''
             chain ingress {
               type filter hook prerouting priority raw; policy accept;
+              # The host talks to its own VPN addresses over loopback, for
+              # example to NetBird's resolver for peer names.
+              iifname "lo" return
               ${lib.optionalString (cfg.netbird.enable && cfg.netbird.ipv4Network != null) ''
                 iifname "wt0" ip saddr ${cfg.netbird.ipv4Network} return
                 iifname "wt0" drop
