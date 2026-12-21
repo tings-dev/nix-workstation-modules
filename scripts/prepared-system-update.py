@@ -1,10 +1,13 @@
-"""Prepare one replaceable NixOS candidate; activate it only on request."""
+"""Prepare one replaceable NixOS candidate from the checkout's upstream; activate it only on request.
+
+Another host, the builder, is the only writer of flake.lock. Preparation builds the
+fetched upstream commit as it is; Apply fast-forwards the checkout to that commit.
+"""
 
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,10 +30,11 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def run(*command, cwd=None, data=None, capture=False):
+def run(*command, cwd=None, data=None, capture=False, quiet=False):
     result = subprocess.run(
         [str(part) for part in command], cwd=cwd, input=data,
-        stdout=subprocess.PIPE if capture else None, check=True,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.DEVNULL if quiet else None, check=True,
     )
     return result.stdout if capture else None
 
@@ -81,14 +85,44 @@ class Updates:
         except (OSError, subprocess.SubprocessError) as error:
             print(f"Desktop notification unavailable: {error}", file=sys.stderr)
 
-    def identity(self):
-        if run("git", "ls-files", "--unmerged", cwd=self.repo, capture=True):
-            raise UpdateError("Resolve the checkout's Git conflicts before preparing an update.")
-        commit = run("git", "rev-parse", "HEAD", cwd=self.repo, capture=True).decode().strip()
-        patch = run("git", "diff", "--binary", "--no-ext-diff", "--no-textconv",
-                    commit, "--", cwd=self.repo, capture=True)
-        fingerprint = hashlib.sha256(commit.encode() + b"\0" + patch).hexdigest()
-        return commit, patch, fingerprint
+    def git(self, *args, quiet=False):
+        return run("git", *args, cwd=self.repo, capture=True, quiet=quiet).decode().strip()
+
+    def fetch_upstream(self):
+        """Fetch the current branch's upstream; only its remote-tracking ref moves."""
+        try:
+            branch = self.git("symbolic-ref", "--quiet", "--short", "HEAD", quiet=True)
+        except subprocess.CalledProcessError as error:
+            raise UpdateError("The checkout is not on a branch; nothing was prepared.") from error
+        try:
+            upstream = self.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", quiet=True)
+            remote = self.git("config", f"branch.{branch}.remote", quiet=True)
+            merge = self.git("config", f"branch.{branch}.merge", quiet=True)
+        except subprocess.CalledProcessError as error:
+            raise UpdateError(f"Branch {branch} has no upstream; nothing was prepared.") from error
+        try:
+            run("git", "fetch", "--no-tags", "--no-write-fetch-head", remote, merge, cwd=self.repo)
+        except subprocess.CalledProcessError as error:
+            raise UpdateError(f"Fetching {upstream} failed; nothing was prepared.") from error
+        return upstream, self.git("rev-parse", "--verify", "@{upstream}^{commit}")
+
+    def fast_forward_blocker(self, commit):
+        """Why the checkout cannot fast-forward to commit, or None when it can."""
+        try:
+            self.git("cat-file", "-e", f"{commit}^{{commit}}", quiet=True)
+        except subprocess.CalledProcessError:
+            return "The candidate's commit is missing from the checkout; prepare again."
+        if self.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no"):
+            return ("The checkout has uncommitted changes to tracked files, and the candidate "
+                    "does not contain them. Commit or stash them, or use njust switch to "
+                    "activate the checkout as it is.")
+        ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", commit], cwd=self.repo)
+        if ancestor.returncode == 1:
+            return ("The checkout has moved since preparation (it diverged from or is newer "
+                    "than the candidate's commit); prepare again.")
+        if ancestor.returncode:
+            raise UpdateError("Could not compare the checkout with the candidate's commit.")
+        return None
 
     def candidate(self):
         if not self.ready.is_symlink():
@@ -99,6 +133,8 @@ class Updates:
         metadata = json.loads((candidate / "metadata.json").read_text())
         if metadata["host"] != self.args.host or metadata["repository"] != str(self.repo):
             raise UpdateError("The candidate belongs to another host or checkout.")
+        if "commit" not in metadata or "fingerprint" in metadata:
+            raise UpdateError("The candidate was prepared by an older version of this tool; prepare again.")
         return candidate, metadata
 
     def cleanup(self, keep):
@@ -117,19 +153,14 @@ class Updates:
             started = now()
             write_json(self.last_run, {"status": "preparing", "started_at": started})
             try:
-                commit, patch, fingerprint = self.identity()
+                upstream, commit = self.fetch_upstream()
+                # Exactly the fetched commit: local commits and changes are not built.
                 source = candidate / "source"
                 source.mkdir()
                 archive = run("git", "archive", "--format=tar", commit,
                               cwd=self.repo, capture=True)
                 run("tar", "-xf", "-", "-C", source, data=archive)
-                if patch:
-                    run("git", "apply", "--binary", "-", cwd=source, data=patch)
-                if self.identity()[2] != fingerprint:
-                    raise UpdateError("The checkout changed during the snapshot; prepare again.")
-                original_lock = (source / "flake.lock").read_bytes()
-                print(f"Updating inputs for {self.args.host} from {commit[:12]}", flush=True)
-                run(*(self.args.update_command or ["nix", "flake", "update"]), cwd=source)
+                print(f"Building {self.args.host} from {upstream} at {commit[:12]}", flush=True)
                 run("nix", "build", "--no-write-lock-file", "--out-link", candidate / "system",
                     "--max-jobs", self.args.max_jobs, "--cores", self.args.cores,
                     f"path:.#nixosConfigurations.{self.args.host}.config.system.build.toplevel",
@@ -139,9 +170,7 @@ class Updates:
                     raise UpdateError("The build did not produce a NixOS system.")
                 metadata = {
                     "host": self.args.host, "repository": str(self.repo),
-                    "commit": commit, "fingerprint": fingerprint,
-                    "original_lock_sha256": hashlib.sha256(original_lock).hexdigest(),
-                    "prepared_lock_sha256": hashlib.sha256((source / "flake.lock").read_bytes()).hexdigest(),
+                    "upstream": upstream, "commit": commit,
                     "system": str(system), "started_at": started, "prepared_at": now(),
                 }
                 write_json(candidate / "metadata.json", metadata)
@@ -171,35 +200,31 @@ class Updates:
             candidate, metadata = self.candidate()
             if metadata.get("applied_at"):
                 raise UpdateError("This candidate was already applied. Prepare a new update first.")
-            if self.identity()[2] != metadata["fingerprint"]:
-                raise UpdateError("The checkout changed since preparation. Run just prepare again; nothing was applied.")
-            lock = self.repo / "flake.lock"
-            if lock.is_symlink():
-                raise UpdateError("Refusing to replace a symlinked flake.lock.")
-            original_lock = lock.read_bytes()
-            if hashlib.sha256(original_lock).hexdigest() != metadata["original_lock_sha256"]:
-                raise UpdateError("flake.lock changed since preparation; prepare again.")
-            prepared_lock = (candidate / "source/flake.lock").read_bytes()
-            if hashlib.sha256(prepared_lock).hexdigest() != metadata["prepared_lock_sha256"]:
-                raise UpdateError("The candidate lockfile changed; prepare again.")
             system = (candidate / "system").resolve(strict=True)
             if str(system) != metadata["system"] or not (system / "bin/switch-to-configuration").is_file():
                 raise UpdateError("The candidate system is missing or changed; prepare again.")
+            commit = metadata["commit"]
+            blocker = self.fast_forward_blocker(commit)
+            if blocker:
+                raise UpdateError(f"{blocker} Nothing was applied.")
+            # The fast-forward brings the candidate's flake.lock; nothing is merged or committed.
+            try:
+                run("git", "merge", "--ff-only", "--no-stat", commit, cwd=self.repo)
+            except subprocess.CalledProcessError as error:
+                raise UpdateError("Git refused to fast-forward the checkout (see above); nothing was applied.") from error
             # --store-path bypasses evaluation/building while retaining the normal
             # NixOS generation, bootloader, activation and rollback machinery.
             system_changed = system != CURRENT_SYSTEM.resolve()
-            run("sudo", self.args.rebuild_command, "switch", "--no-reexec", "--store-path", system)
+            try:
+                run("sudo", self.args.rebuild_command, "switch", "--no-reexec", "--store-path", system)
+            except subprocess.CalledProcessError as error:
+                raise UpdateError(f"Activation failed. The checkout is now at {commit[:12]}; "
+                                  "run apply again to retry.") from error
             metadata["applied_at"] = now()
             write_json(candidate / "metadata.json", metadata)
-            if self.identity()[2] != metadata["fingerprint"]:
-                raise UpdateError(
-                    f"System applied, but the checkout changed during activation. "
-                    f"Merge {candidate / 'source/flake.lock'} manually; your checkout was preserved."
-                )
-            atomic_write(lock, prepared_lock)
             if system_changed:
                 self.notify("System update applied", f"{self.args.host}: the prepared system is now active.")
-            print("Applied the prepared system and copied its flake.lock into the checkout.")
+            print(f"Applied the prepared system; the checkout is at {commit[:12]}.")
 
     def status(self):
         if self.last_run.exists():
@@ -208,8 +233,10 @@ class Updates:
             candidate, metadata = self.candidate()
             print("Candidate:", json.dumps(metadata, indent=2))
             print("Snapshot:", candidate / "source")
+            print("Candidate commit:", metadata["commit"])
             if not metadata.get("applied_at"):
-                print("Checkout matches:", self.identity()[2] == metadata["fingerprint"])
+                blocker = self.fast_forward_blocker(metadata["commit"])
+                print("Checkout can fast-forward to it:", "yes" if blocker is None else f"no. {blocker}")
             print("Package changes from the running system:", flush=True)
             changes = run("nix", "store", "diff-closures", "/run/current-system",
                           metadata["system"], capture=True).decode().strip()
@@ -225,7 +252,6 @@ def main():
     parser.add_argument("--state-dir", required=True)
     parser.add_argument("--host", required=True)
     parser.add_argument("--rebuild-command", required=True)
-    parser.add_argument("--update-arg", action="append", dest="update_command")
     parser.add_argument("--max-jobs", default="1")
     parser.add_argument("--cores", default="2")
     parser.add_argument("action", choices=["start", "prepare", "status", "apply"])

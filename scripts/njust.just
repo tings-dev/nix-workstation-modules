@@ -1,7 +1,6 @@
-# Update and commit flake inputs, then activate this host
+# Fast-forward the checkout to its upstream, then activate this host
 update:
-    @updateCommand@
-    git diff --quiet HEAD -- flake.lock || git commit --only -m "chore(nix): update flake inputs" -- flake.lock
+    @fastForwardCommand@
     @switchCommand@
 
 # Activate this host using the current checkout and pinned inputs

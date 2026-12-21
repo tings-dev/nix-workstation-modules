@@ -3,14 +3,19 @@
   pkgs,
   switchCommand,
   repository,
-  updateCommand ? [ "nix" "flake" "update" ],
 }:
 
 let
+  # Only fetches and fast-forwards: the builder host is the one writer of flake.lock.
+  fastForward = pkgs.writeShellApplication {
+    name = "fast-forward-checkout";
+    runtimeInputs = [ pkgs.git ];
+    text = builtins.readFile ../scripts/fast-forward-checkout.sh;
+  };
   justfile = pkgs.writeText "njust.just" (
     builtins.replaceStrings
-      [ "@switchCommand@" "@updateCommand@" ]
-      (map pkgs.lib.escapeShellArgs [ switchCommand updateCommand ])
+      [ "@switchCommand@" "@fastForwardCommand@" ]
+      (map pkgs.lib.escapeShellArgs [ switchCommand [ (pkgs.lib.getExe fastForward) ] ])
       (builtins.readFile ../scripts/njust.just)
   );
 in

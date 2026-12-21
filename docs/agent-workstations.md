@@ -9,7 +9,7 @@ This design describes how to operate an agent VM as a self-managed workstation. 
 - The host provides direct SSH access and permits public internet egress through selected uplinks. By default it blocks guest-initiated access to the host, LAN and sibling VMs. Each workstation can enroll in its own VPNs.
 - `agent-env public-ssh-key` and `agent-env public-age-key` return the selected guest user's public identity. The user argument is optional and defaults to the name of the user invoking the command on the VM host. `trust-host-key` identifies the guest's SSH server independently of the login account.
 - Automatic SSH and age key creation is selected per user, independently of development tooling. The two personal VMs select it for `markus`. Reading a public key is a read-only operation. Existing workstation identities, including passphrase-protected SSH keys, keep their existing provisioning policy.
-- `agent-env switch` invokes the workstation's local activation command against the current checkout and lockfile. `agent-env update` invokes its local dependency update and activation workflow. With a writable shared checkout, the resulting lockfile commit is visible to every workstation using that checkout. The commands activate only the target workstation.
+- `agent-env switch` invokes the workstation's local activation command against the current checkout and lockfile. `agent-env update` runs `njust update` on the workstation. That command fast-forwards the checkout to its upstream and activates it. The builder host publishes lock updates to the upstream, so the workstation does not update or commit the lockfile. The commands activate only the target workstation.
 
 ### Shared folders
 

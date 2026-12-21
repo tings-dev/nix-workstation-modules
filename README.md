@@ -52,6 +52,12 @@ workstation.builder = {
 
 Start a run by hand with `systemctl start workstation-builder` and read it with `journalctl -u workstation-builder`. The outcome of the last run is in `/var/lib/workstation-builder/status.json`. If the account has run `gh auth login`, the job uses that token for GitHub.
 
+### Updating the other hosts
+
+The other hosts never update `flake.lock` or commit. `njust update` fetches the upstream of the checkout's branch, fast-forwards the checkout to it, and then activates. It stops without activating if the fetch fails, if Git refuses the fast-forward, or if the checkout and its upstream have diverged. A checkout that is only ahead of its upstream is activated as it is. `njust switch` activates the checkout without fetching.
+
+With the `prepared-updates` home feature, a daily job fetches the upstream and builds that commit in a snapshot, leaving the checkout untouched. `njust apply` fast-forwards the checkout to the prepared commit and activates the prebuilt system. It refuses if tracked files have uncommitted changes, or if the checkout has moved past or away from that commit. `njust update-status` shows the prepared commit, whether the checkout can fast-forward to it, and the package changes.
+
 ## Virtual workstations
 
 A VM can use the same `mkHost`, user accounts and feature modules as a physical workstation. The host's `agent-env create` installs its private disk once. Subsequent boots, updates and rollbacks use the guest's own NixOS generations. See the [setup and command guide](docs/agent-workstations.md#installing-and-operating-a-workstation).
