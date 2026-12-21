@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 COMMIT_MESSAGE = "chore: update flake.lock"
@@ -57,6 +58,13 @@ def write_file(path, text):
         Path(temporary).unlink(missing_ok=True)
 
 
+def timed(action):
+    """The action's result and how many seconds it took."""
+    started = time.monotonic()
+    result = action()
+    return result, round(time.monotonic() - started, 3)
+
+
 def seconds(timestamp):
     return int(datetime.fromisoformat(timestamp).timestamp())
 
@@ -93,6 +101,14 @@ def metrics(status):
           [(f'{{revision="{success["commit"]}"}}', 1)] if success["commit"] else [])
     gauge("workstation_builder_host_build_success", "Whether the host built in the last run.",
           [(f'{{built_host="{host}"}}', int(result == "ok")) for host, result in sorted(status["hosts"].items())])
+    durations = status["durations"]
+    gauge("workstation_builder_run_duration_seconds", "How long the last run took.", [("", durations["run"])])
+    gauge("workstation_builder_step_duration_seconds",
+          "How long the last run spent updating the lock and building the flake checks.",
+          [(f'{{step="{step}"}}', durations[step]) for step in ("update", "check") if durations[step] is not None])
+    gauge("workstation_builder_host_build_duration_seconds",
+          "How long the host's build took in the last run, whatever its result.",
+          [(f'{{built_host="{host}"}}', taken) for host, taken in sorted(durations["hosts"].items())])
     gauge("workstation_builder_host_last_success_timestamp_seconds", "When the host last built.",
           [(f'{{built_host="{host}"}}', seconds(built)) for host, built in sorted(success["hosts"].items())])
     return "\n".join(lines) + "\n"
@@ -216,12 +232,16 @@ class Builder:
     def run(self):
         status = {"finished_at": None, "base_commit": None, "pushed_commit": None, "update": None,
                   "hosts": {}, "check": None, "status": "failed", "error": None,
-                  "last_success": self.last_success()}
+                  "last_success": self.last_success(),
+                  "durations": {"run": None, "update": None, "check": None, "hosts": {}}}
+        durations = status["durations"]
+        started = time.monotonic()
         hosts = None
         try:
             status["base_commit"] = self.sync()
             print(f"Updating inputs: {self.args.update_command}", flush=True)
-            updated = succeeds("sh", "-c", self.args.update_command, cwd=self.checkout)
+            updated, durations["update"] = timed(
+                lambda: succeeds("sh", "-c", self.args.update_command, cwd=self.checkout))
             status["update"] = "ok" if updated else "failed"
             if not updated:
                 raise BuilderError("The lock update command failed. Nothing was published.")
@@ -231,8 +251,9 @@ class Builder:
                 if stale.name not in hosts:
                     remove(stale)
             for host in hosts:
-                status["hosts"][host] = self.build(host)
-            status["check"] = "ok" if succeeds("nix", "flake", "check", cwd=self.checkout) else "failed"
+                status["hosts"][host], durations["hosts"][host] = timed(lambda: self.build(host))
+            checked, durations["check"] = timed(lambda: succeeds("nix", "flake", "check", cwd=self.checkout))
+            status["check"] = "ok" if checked else "failed"
             failed = [host for host, result in status["hosts"].items() if result != "ok"]
             if status["check"] != "ok":
                 failed.append("nix flake check")
@@ -247,6 +268,7 @@ class Builder:
             raise
         finally:
             finished = status["finished_at"] = now()
+            durations["run"] = round(time.monotonic() - started, 3)
             success = status["last_success"]
             success["hosts"].update({host: finished for host, result in status["hosts"].items() if result == "ok"})
             if hosts is not None:

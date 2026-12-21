@@ -85,6 +85,9 @@ The credential files only need to be readable by root; systemd hands them to the
 | `workstation_builder_published_info{revision}` | Commit of the last successful run |
 | `workstation_builder_host_build_success{built_host}` | 1 if the host built in the last run |
 | `workstation_builder_host_last_success_timestamp_seconds{built_host}` | When the host last built |
+| `workstation_builder_run_duration_seconds` | How long the last run took |
+| `workstation_builder_step_duration_seconds{step}` | How long the last run spent on `update` (the lock) and on `check` (the flake checks) |
+| `workstation_builder_host_build_duration_seconds{built_host}` | How long the host's build took in the last run. Hosts share most packages, so the first one built carries the common part |
 
 The builder's metrics appear once its result file is listed in `metricFiles`. `host` names the sender on every metric, so the host a build was for is `built_host`. Useful alerts:
 

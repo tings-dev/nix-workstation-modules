@@ -362,6 +362,34 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.assertFalse([series for series in metrics if series.startswith("workstation_builder_published_info")])
         self.assertFalse([series for series in metrics if "host_last_success" in series])
 
+    def test_durations_cover_the_run_its_steps_and_each_attempted_host(self):
+        self.invoke(success=False, LOCK_VERSION="one", FAIL_HOSTS="ant")
+        durations = self.status()["durations"]
+        self.assertEqual(sorted(durations), ["check", "hosts", "run", "update"])
+        self.assertEqual(sorted(durations["hosts"]), ["ant", "gear"])
+        for value in [durations["run"], durations["update"], durations["check"], *durations["hosts"].values()]:
+            self.assertIsInstance(value, float)
+            self.assertGreaterEqual(value, 0)
+        self.assertGreaterEqual(durations["run"], durations["update"] + durations["check"] + sum(durations["hosts"].values()))
+        metrics = self.metrics()
+        self.assertEqual(metrics["workstation_builder_run_duration_seconds"], durations["run"])
+        self.assertEqual(metrics['workstation_builder_step_duration_seconds{step="update"}'], durations["update"])
+        self.assertEqual(metrics['workstation_builder_step_duration_seconds{step="check"}'], durations["check"])
+        self.assertEqual(metrics['workstation_builder_host_build_duration_seconds{built_host="ant"}'], durations["hosts"]["ant"])
+        self.assertEqual(metrics['workstation_builder_host_build_duration_seconds{built_host="gear"}'], durations["hosts"]["gear"])
+
+    def test_durations_leave_out_the_steps_a_run_never_reached(self):
+        self.invoke(success=False, extra=["--update-command", "custom-update"], FAIL_UPDATE="1")
+        durations = self.status()["durations"]
+        self.assertIsNone(durations["check"])
+        self.assertEqual(durations["hosts"], {})
+        self.assertGreaterEqual(durations["run"], durations["update"])
+        metrics = self.metrics()
+        self.assertIn("workstation_builder_run_duration_seconds", metrics)
+        self.assertIn('workstation_builder_step_duration_seconds{step="update"}', metrics)
+        self.assertNotIn('workstation_builder_step_duration_seconds{step="check"}', metrics)
+        self.assertFalse([series for series in metrics if "host_build_duration" in series])
+
     def test_unchanged_lock_reports_the_built_commit_as_published(self):
         base = self.remote_git("rev-parse", "main")
         self.invoke()
