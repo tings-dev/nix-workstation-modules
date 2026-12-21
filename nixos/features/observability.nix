@@ -119,6 +119,12 @@ let
     }
 
     prometheus.exporter.unix "host" {
+      // The collector's default, and the store: NixOS mounts it read-only on
+      // top of /nix, which would be reported as a second, read-only filesystem.
+      filesystem {
+        mount_points_exclude = "^/(dev|proc|run/credentials/.+|sys|var/lib/docker/.+|nix/store)($|/)"
+      }
+
       textfile {
         directory = ${quote "${textfiles}"}
       }
