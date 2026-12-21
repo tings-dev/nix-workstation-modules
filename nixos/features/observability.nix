@@ -57,7 +57,11 @@ let
 
   labels = lib.concatStrings (
     lib.mapAttrsToList (name: value: "    ${quote name} = ${quote value},\n") (
-      cfg.labels // { instance = host; }
+      cfg.labels
+      // {
+        instance = host;
+        inherit host;
+      }
     )
   );
 
@@ -103,7 +107,7 @@ let
 
     loki.source.journal "journal" {
       relabel_rules = loki.relabel.journal.rules
-      labels        = { job = "systemd-journal" }
+      labels        = { job = "host-journal" }
       forward_to    = [loki.write.logs.receiver]
     }
 
@@ -122,17 +126,22 @@ let
 
     prometheus.scrape "host" {
       targets         = prometheus.exporter.unix.host.targets
-      job_name        = "node"
       scrape_interval = "60s"
       forward_to      = [prometheus.relabel.host.receiver]
     }
 
     // The address of the collector inside Alloy says nothing; the host does.
+    // Both labels name the sender, on the metrics read from files as well.
     prometheus.relabel "host" {
       forward_to = [prometheus.remote_write.metrics.receiver]
 
       rule {
         target_label = "instance"
+        replacement  = ${quote host}
+      }
+
+      rule {
+        target_label = "host"
         replacement  = ${quote host}
       }
     }
@@ -159,7 +168,7 @@ in
       };
       description = ''
         Labels added to every log entry and metric. The host name is always
-        sent as `instance`.
+        sent as `instance` and as `host`.
       '';
     };
     metricFiles = lib.mkOption {
@@ -169,7 +178,8 @@ in
       description = ''
         Files of Prometheus text written on this host at run time, shipped with
         the host metrics. Each must be readable by every account. The name
-        only tells the files apart.
+        only tells the files apart. A `host` or `instance` label in a file is
+        replaced by this host's name.
       '';
     };
     revision = lib.mkOption {

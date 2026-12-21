@@ -74,7 +74,7 @@ workstation.observability = {
 };
 ```
 
-The credential files only need to be readable by root; systemd hands them to the service. Every log entry and metric carries the host name as `instance`; `labels` adds more. Log entries also carry `unit` and `level`, and metrics have `job="node"`.
+The credential files only need to be readable by root; systemd hands them to the service. Every log entry and metric carries the host name as `instance` and as `host`; `labels` adds more. Journal entries have `job="host-journal"` and also carry `unit` and `level`. Metrics have `job="integrations/unix"`, Alloy's name for its host collector.
 
 | Metric | Meaning |
 | --- | --- |
@@ -83,10 +83,10 @@ The credential files only need to be readable by root; systemd hands them to the
 | `workstation_builder_run_success` | 1 if the builder's last run built everything and published |
 | `workstation_builder_last_success_timestamp_seconds` | When the last successful run finished |
 | `workstation_builder_published_info{revision}` | Commit of the last successful run |
-| `workstation_builder_host_build_success{host}` | 1 if the host built in the last run |
-| `workstation_builder_host_last_success_timestamp_seconds{host}` | When the host last built |
+| `workstation_builder_host_build_success{built_host}` | 1 if the host built in the last run |
+| `workstation_builder_host_last_success_timestamp_seconds{built_host}` | When the host last built |
 
-The builder's metrics appear once its result file is listed in `metricFiles`. Useful alerts:
+The builder's metrics appear once its result file is listed in `metricFiles`. `host` names the sender on every metric, so the host a build was for is `built_host`. Useful alerts:
 
 ```promql
 time() - workstation_builder_last_success_timestamp_seconds > 48 * 3600

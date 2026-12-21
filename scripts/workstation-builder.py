@@ -70,7 +70,10 @@ def is_timestamp(value):
 
 
 def metrics(status):
-    """The run as Prometheus text, for a textfile collector."""
+    """The run as Prometheus text, for a textfile collector.
+
+    The built host is `built_host`: shippers set `host` to the sender.
+    """
     success = status["last_success"]
     lines = []
 
@@ -89,9 +92,9 @@ def metrics(status):
     gauge("workstation_builder_published_info", "Commit of the last successful run.",
           [(f'{{revision="{success["commit"]}"}}', 1)] if success["commit"] else [])
     gauge("workstation_builder_host_build_success", "Whether the host built in the last run.",
-          [(f'{{host="{host}"}}', int(result == "ok")) for host, result in sorted(status["hosts"].items())])
+          [(f'{{built_host="{host}"}}', int(result == "ok")) for host, result in sorted(status["hosts"].items())])
     gauge("workstation_builder_host_last_success_timestamp_seconds", "When the host last built.",
-          [(f'{{host="{host}"}}', seconds(built)) for host, built in sorted(success["hosts"].items())])
+          [(f'{{built_host="{host}"}}', seconds(built)) for host, built in sorted(success["hosts"].items())])
     return "\n".join(lines) + "\n"
 
 

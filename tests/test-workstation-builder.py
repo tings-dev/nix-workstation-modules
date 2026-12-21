@@ -322,13 +322,13 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         head = self.remote_git("rev-parse", "main")
         metrics = self.metrics()
         self.assertEqual(metrics["workstation_builder_run_success"], 1)
-        self.assertEqual(metrics['workstation_builder_host_build_success{host="ant"}'], 1)
-        self.assertEqual(metrics['workstation_builder_host_build_success{host="gear"}'], 1)
+        self.assertEqual(metrics['workstation_builder_host_build_success{built_host="ant"}'], 1)
+        self.assertEqual(metrics['workstation_builder_host_build_success{built_host="gear"}'], 1)
         self.assertEqual(metrics[f'workstation_builder_published_info{{revision="{head}"}}'], 1)
         finished = metrics["workstation_builder_last_run_timestamp_seconds"]
         self.assertGreater(finished, 1_700_000_000)
         self.assertEqual(metrics["workstation_builder_last_success_timestamp_seconds"], finished)
-        self.assertEqual(metrics['workstation_builder_host_last_success_timestamp_seconds{host="ant"}'], finished)
+        self.assertEqual(metrics['workstation_builder_host_last_success_timestamp_seconds{built_host="ant"}'], finished)
         self.assertEqual((self.state / "metrics.prom").stat().st_mode & 0o777, 0o644)
         text = (self.state / "metrics.prom").read_text()
         self.assertIn("# TYPE workstation_builder_host_build_success gauge\n", text)
@@ -342,12 +342,12 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.invoke(success=False, LOCK_VERSION="two", FAIL_HOSTS="ant")
         metrics = self.metrics()
         self.assertEqual(metrics["workstation_builder_run_success"], 0)
-        self.assertEqual(metrics['workstation_builder_host_build_success{host="ant"}'], 0)
-        self.assertEqual(metrics['workstation_builder_host_build_success{host="gear"}'], 1)
+        self.assertEqual(metrics['workstation_builder_host_build_success{built_host="ant"}'], 0)
+        self.assertEqual(metrics['workstation_builder_host_build_success{built_host="gear"}'], 1)
         self.assertEqual(metrics["workstation_builder_last_success_timestamp_seconds"],
                          first["workstation_builder_last_success_timestamp_seconds"])
-        self.assertEqual(metrics['workstation_builder_host_last_success_timestamp_seconds{host="ant"}'],
-                         first['workstation_builder_host_last_success_timestamp_seconds{host="ant"}'])
+        self.assertEqual(metrics['workstation_builder_host_last_success_timestamp_seconds{built_host="ant"}'],
+                         first['workstation_builder_host_last_success_timestamp_seconds{built_host="ant"}'])
         self.assertEqual(metrics[f'workstation_builder_published_info{{revision="{published}"}}'], 1)
         after = self.status()["last_success"]
         self.assertEqual(after["finished_at"], success["finished_at"])
@@ -370,7 +370,7 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
     def test_removed_host_leaves_the_metrics(self):
         self.invoke(LOCK_VERSION="one")
         self.invoke(LOCK_VERSION="two", HOSTS="gear")
-        self.assertFalse([series for series in self.metrics() if 'host="ant"' in series])
+        self.assertFalse([series for series in self.metrics() if 'built_host="ant"' in series])
         self.assertEqual(list(self.status()["last_success"]["hosts"]), ["gear"])
 
     def test_flake_without_hosts_fails(self):

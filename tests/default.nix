@@ -70,6 +70,8 @@ in
     assert has ''tenant_id = "fixture-logs"'';
     assert has ''"X-Scope-OrgID" = "fixture-metrics"'';
     assert has ''"instance" = "fixture-observed"'';
+    assert has ''"host" = "fixture-observed"'';
+    assert has ''job = "host-journal"'';
     assert has ''"site" = "fixture"'';
     assert !(has "fixture-secrets");
     assert builtins.elem "metrics-password:/var/lib/fixture-secrets/metrics-password"
