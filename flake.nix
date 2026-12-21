@@ -149,6 +149,7 @@
         hardware = ./nixos/features/hardware.nix;
         management = ./nixos/management.nix;
         netbird = ./nixos/features/netbird.nix;
+        observability = ./nixos/features/observability.nix;
         openlogi = ./nixos/features/openlogi.nix;
         prepared-updates = ./nixos/features/prepared-updates.nix;
         seat = modules.load ./nixos/features/seat.nix;

@@ -56,6 +56,24 @@ in
     assert !(builtins.elem 5000 c.networking.firewall.allowedTCPPorts);
     assert c.nix.gc.dates == [ "12:00" ];
     assert builtins.any (p: pkgs.lib.hasInfix "bash" (toString p)) job.path;
-    assert pkgs.lib.hasInfix "tcp dport 5000 drop" c.networking.nftables.tables.workstation-cache.content;
+    assert pkgs.lib.hasInfix "tcp dport 5000 drop"
+      c.networking.nftables.tables.workstation-cache.content;
+    c.system.build.toplevel;
+  # Building the system also runs `alloy validate` on the configuration.
+  feature-observability =
+    let
+      c = profiles.observability.config;
+      alloy = c.environment.etc."alloy/config.alloy".text;
+      has = text: pkgs.lib.hasInfix text alloy;
+    in
+    assert c.services.alloy.enable;
+    assert has ''tenant_id = "fixture-logs"'';
+    assert has ''"X-Scope-OrgID" = "fixture-metrics"'';
+    assert has ''"instance" = "fixture-observed"'';
+    assert has ''"site" = "fixture"'';
+    assert !(has "fixture-secrets");
+    assert builtins.elem "metrics-password:/var/lib/fixture-secrets/metrics-password"
+      c.systemd.services.alloy.serviceConfig.LoadCredential;
+    assert !profiles.builder.config.services.alloy.enable;
     c.system.build.toplevel;
 }

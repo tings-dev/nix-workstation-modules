@@ -50,7 +50,49 @@ workstation.builder = {
 };
 ```
 
-Start a run by hand with `systemctl start workstation-builder` and read it with `journalctl -u workstation-builder`. The outcome of the last run is in `/var/lib/workstation-builder/status.json`. If the account has run `gh auth login`, the job uses that token for GitHub.
+Start a run by hand with `systemctl start workstation-builder` and read it with `journalctl -u workstation-builder`. The outcome of the last run is in `/var/lib/workstation-builder/status.json`, and as Prometheus text in `metrics.prom` beside it. If the account has run `gh auth login`, the job uses that token for GitHub.
+
+### Observability
+
+Import `nixosModules.observability` on a host to ship its journal to a Loki push endpoint and its metrics to a Prometheus remote-write endpoint, through Alloy. A host that does not import it sends nothing.
+
+```nix
+workstation.observability = {
+  logs = {
+    url = "https://loki.example.org/loki/api/v1/push";
+    usernameFile = "/run/secrets/loki-username";
+    passwordFile = "/run/secrets/loki-password";
+    tenant = "home"; # optional, sent as X-Scope-OrgID
+  };
+  metrics = {
+    url = "https://metrics.example.org/api/v1/write";
+    usernameFile = "/run/secrets/metrics-username";
+    passwordFile = "/run/secrets/metrics-password";
+  };
+  metricFiles.builder = config.workstation.builder.metricsFile; # on the builder
+  revision = self.rev or self.dirtyRev; # of the configuration repository
+};
+```
+
+The credential files only need to be readable by root; systemd hands them to the service. Every log entry and metric carries the host name as `instance`; `labels` adds more. Log entries also carry `unit` and `level`, and metrics have `job="node"`.
+
+| Metric | Meaning |
+| --- | --- |
+| `node_filesystem_avail_bytes` and the other host metrics | Disks, including `/nix`, memory, CPU and network |
+| `workstation_system_info{revision}` | Configuration revision the host runs, when `revision` is set |
+| `workstation_builder_run_success` | 1 if the builder's last run built everything and published |
+| `workstation_builder_last_success_timestamp_seconds` | When the last successful run finished |
+| `workstation_builder_published_info{revision}` | Commit of the last successful run |
+| `workstation_builder_host_build_success{host}` | 1 if the host built in the last run |
+| `workstation_builder_host_last_success_timestamp_seconds{host}` | When the host last built |
+
+The builder's metrics appear once its result file is listed in `metricFiles`. Useful alerts:
+
+```promql
+time() - workstation_builder_last_success_timestamp_seconds > 48 * 3600
+workstation_builder_host_build_success == 0
+node_filesystem_avail_bytes{mountpoint="/nix"} / node_filesystem_size_bytes{mountpoint="/nix"} < 0.2
+```
 
 ### Updating the other hosts
 

@@ -103,4 +103,41 @@ in
       home-manager.users.fixture = user "terminal-dev";
     }
   ];
+
+  observability = host "fixture-observed" [
+    workstation.nixosPlatforms.proxmox-vm
+    workstation.nixosProfiles.terminal-dev
+    workstation.nixosModules.observability
+    {
+      workstation.generatedKeys.users = [ "fixture" ];
+      workstation.vpn.netbird = {
+        managementURL = "https://netbird.example.invalid";
+        ipv4Network = "100.90.0.0/16";
+      };
+      workstation.privateHttps = {
+        publishers = [ "fixture" ];
+        baseDomain = "envs.example.invalid";
+        acmeEmail = "fixture@example.invalid";
+        dnsCredentialFiles.CF_DNS_API_TOKEN = "/var/lib/fixture-secrets/dns-token";
+      };
+      workstation.observability = {
+        logs = {
+          url = "https://logs.example.invalid/loki/api/v1/push";
+          usernameFile = "/var/lib/fixture-secrets/logs-username";
+          passwordFile = "/var/lib/fixture-secrets/logs-password";
+          tenant = "fixture-logs";
+        };
+        metrics = {
+          url = "https://metrics.example.invalid/api/v1/write";
+          usernameFile = "/var/lib/fixture-secrets/metrics-username";
+          passwordFile = "/var/lib/fixture-secrets/metrics-password";
+          tenant = "fixture-metrics";
+        };
+        labels.site = "fixture";
+        metricFiles.fixture = "/var/lib/fixture/metrics.prom";
+        revision = "0123456789abcdef";
+      };
+      home-manager.users.fixture = user "terminal-dev";
+    }
+  ];
 }
