@@ -109,6 +109,11 @@ in
           pkgs.openssh
           pkgs.gh
           pkgs.jq
+          pkgs.bash
+          pkgs.util-linux
+          # The update command belongs to the repository and may use anything
+          # the host has installed.
+          "/run/current-system/sw"
         ];
         # A switch must not interrupt a build that is under way.
         restartIfChanged = false;
