@@ -118,6 +118,7 @@
       nixosPlatforms = {
         hosted-vm = ./nixos/workstation-vm.nix;
         physical-zfs = modules.load ./nixos/platforms/physical-zfs.nix;
+        proxmox-vm = modules.load ./nixos/platforms/proxmox-vm.nix;
       };
 
       nixosProfiles = {

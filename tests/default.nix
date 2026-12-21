@@ -42,4 +42,5 @@ in
   integrated-system = integrated.config.system.build.toplevel;
   profile-desktop-dev = profiles.desktop-dev.config.system.build.toplevel;
   profile-terminal-dev = profiles.terminal-dev.config.system.build.toplevel;
+  platform-proxmox-vm = profiles.proxmox-terminal-dev.config.system.build.toplevel;
 }

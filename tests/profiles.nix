@@ -52,4 +52,27 @@ in
       home-manager.users.fixture = user "terminal-dev";
     }
   ];
+
+  proxmox-terminal-dev = host "fixture-proxmox" [
+    workstation.nixosPlatforms.proxmox-vm
+    workstation.nixosProfiles.terminal-dev
+    {
+      workstation.proxmox.ipv4 = {
+        address = "192.0.2.10/24";
+        gateway = "192.0.2.1";
+      };
+      workstation.generatedKeys.users = [ "fixture" ];
+      workstation.vpn.netbird = {
+        managementURL = "https://netbird.example.invalid";
+        ipv4Network = "100.90.0.0/16";
+      };
+      workstation.privateHttps = {
+        publishers = [ "fixture" ];
+        baseDomain = "envs.example.invalid";
+        acmeEmail = "fixture@example.invalid";
+        dnsCredentialFiles.CF_DNS_API_TOKEN = "/var/lib/fixture-secrets/dns-token";
+      };
+      home-manager.users.fixture = user "terminal-dev";
+    }
+  ];
 }

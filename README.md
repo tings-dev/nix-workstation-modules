@@ -29,6 +29,7 @@ A host imports one platform and the system half of one profile. Each user on it 
 | --- | --- | --- |
 | Platform | `physical-zfs` | A physical host with one disk and an encrypted ZFS root |
 | Platform | `hosted-vm` | A VM whose host is another workstation |
+| Platform | `proxmox-vm` | A VM on a Proxmox host, with separate disks for `/nix` and `/home` |
 | Profile | `desktop-dev` | Graphical development on a laptop or desktop |
 | Profile | `terminal-dev` | Development through a terminal only |
 
