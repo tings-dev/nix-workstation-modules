@@ -80,12 +80,44 @@ in
         printf 'AGENT_SSH_HOST_KEY %s %s\n' ${lib.escapeShellArg config.networking.hostName} "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > /dev/ttyS0
       '';
     };
-    system.build.workstationDisk = import (modulesPath + "/../lib/make-disk-image.nix") {
-      inherit config lib pkgs;
-      diskSize = vm.storageMiB;
-      format = "qcow2";
-      copyChannel = false;
-      name = "${config.networking.hostName}-installation";
-    };
+    # The Nixpkgs builder copies the guest closure through a 100 MiB LKL kernel.
+    # Populate ext4 when formatting it instead, and preserve root ownership.
+    system.build.workstationDisk =
+      let
+        image = import (modulesPath + "/../lib/make-disk-image.nix") {
+          inherit config lib pkgs;
+          diskSize = vm.storageMiB;
+          format = "qcow2";
+          copyChannel = false;
+          name = "${config.networking.hostName}-installation";
+        };
+        formatAndCopy = ''
+          mkfs.ext4 -b 4096 -F -L nixos $diskImage -E offset=$(sectorsToBytes $START) $(sectorsToKilobytes $SECTORS)K
+
+
+          echo "copying staging root to image..."
+          cptofs -p -P 1 \
+                 -t ext4 \
+                 -i $diskImage \
+                 $root/* / ||
+            (echo >&2 "ERROR: cptofs failed. diskSize might be too small for closure."; exit 1)
+        '';
+        populate = ''
+          (
+            set -o pipefail
+            ${lib.getExe pkgs.gnutar} --numeric-owner --owner=0 --group=0 -C "$root" -cf - . |
+              mkfs.ext4 -d - -b 4096 -F -L nixos "$diskImage" \
+                -E offset="$(sectorsToBytes "$START")" "$(sectorsToKilobytes "$SECTORS")K"
+          )
+        '';
+      in
+      lib.overrideDerivation image (
+        { preVM, ... }:
+        assert lib.assertMsg (lib.hasInfix formatAndCopy preVM)
+          "The Nixpkgs disk image builder changed. Review the ext4 population override.";
+        {
+          preVM = lib.replaceStrings [ formatAndCopy ] [ populate ] preVM;
+        }
+      );
   };
 }
