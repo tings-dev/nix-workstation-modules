@@ -134,9 +134,9 @@ in
       # Everything the job has not registered as a root goes daily: the last
       # two published builds of each host stay, as does this host's system.
       nix.gc = {
-        automatic = lib.mkDefault true;
-        dates = lib.mkDefault "12:00";
-        options = lib.mkDefault "--delete-older-than 14d";
+        automatic = true;
+        dates = "12:00";
+        options = "--delete-older-than 14d";
       };
     }
 

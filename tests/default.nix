@@ -54,6 +54,7 @@ in
     assert c.services.harmonia.cache.enable;
     assert builtins.elem 5000 c.networking.firewall.interfaces.wt0.allowedTCPPorts;
     assert !(builtins.elem 5000 c.networking.firewall.allowedTCPPorts);
+    assert c.nix.gc.dates == [ "12:00" ];
     assert pkgs.lib.hasInfix "tcp dport 5000 drop" c.networking.nftables.tables.workstation-cache.content;
     c.system.build.toplevel;
 }
