@@ -9,6 +9,31 @@ homeConfigurations.demo = workstation.lib.mkHome ./users/demo.nix;
 
 The helpers pass `workstation` to the host and home modules. Import features from `workstation.nixosModules` or `workstation.homeModules`. Individual modules can also be imported into an existing evaluation. Set `workstation.features.syncthing.enable = true` in a home under `mkHost` to configure the user's service, lingering and the host firewall rule. For a standalone home, the host administrator supplies lingering, Tailscale and the firewall rule.
 
+## Platforms and profiles
+
+A host imports one platform and the system half of one profile. Each user on it imports the home half of the same profile.
+
+```nix
+{ workstation, ... }:
+{
+  imports = [
+    workstation.nixosPlatforms.physical-zfs
+    workstation.nixosProfiles.desktop-dev
+  ];
+  workstation.disk.device = "/dev/disk/by-id/nvme-eui.0000000000000000";
+  home-manager.users.demo.imports = [ workstation.homeProfiles.desktop-dev ];
+}
+```
+
+| Kind | Name | For |
+| --- | --- | --- |
+| Platform | `physical-zfs` | A physical host with one disk and an encrypted ZFS root |
+| Platform | `hosted-vm` | A VM whose host is another workstation |
+| Profile | `desktop-dev` | Graphical development on a laptop or desktop |
+| Profile | `terminal-dev` | Development through a terminal only |
+
+Features under `nixosModules` and `homeModules` remain importable one by one, for a capability that only some hosts need. `nixosModules.workstation-vm` is the earlier name of the `hosted-vm` platform.
+
 ## Virtual workstations
 
 A VM can use the same `mkHost`, user accounts and feature modules as a physical workstation. The host's `agent-env create` installs its private disk once. Subsequent boots, updates and rollbacks use the guest's own NixOS generations. See the [setup and command guide](docs/agent-workstations.md#installing-and-operating-a-workstation).

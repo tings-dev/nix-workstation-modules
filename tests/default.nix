@@ -13,6 +13,7 @@ let
     ];
   };
   integrated = workstation.lib.mkHost ./nixos.nix;
+  profiles = import ./profiles.nix { inherit workstation; };
 in
 {
   workstation-vm-runtime = import ./workstation-vm-runtime.nix { inherit workstation pkgs; };
@@ -39,4 +40,6 @@ in
     assert builtins.elem pkgs.quickshell standalone.config.home.packages;
     standalone.activationPackage;
   integrated-system = integrated.config.system.build.toplevel;
+  profile-desktop-dev = profiles.desktop-dev.config.system.build.toplevel;
+  profile-terminal-dev = profiles.terminal-dev.config.system.build.toplevel;
 }

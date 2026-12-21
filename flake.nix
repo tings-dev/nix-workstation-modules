@@ -113,13 +113,32 @@
       };
     in
     {
+      # A host imports one platform and the system half of one profile; each
+      # of its users imports the home half of that profile.
+      nixosPlatforms = {
+        hosted-vm = ./nixos/workstation-vm.nix;
+        physical-zfs = modules.load ./nixos/platforms/physical-zfs.nix;
+      };
+
+      nixosProfiles = {
+        desktop-dev = modules.load ./nixos/profiles/desktop-dev.nix;
+        terminal-dev = ./nixos/profiles/terminal-dev.nix;
+      };
+
+      homeProfiles = {
+        desktop-dev = modules.load ./home/profiles/desktop-dev.nix;
+        terminal-dev = modules.load ./home/profiles/terminal-dev.nix;
+      };
+
       nixosModules = {
+        # Earlier name of nixosPlatforms.hosted-vm.
         workstation-vm = ./nixos/workstation-vm.nix;
         workstation-keys = ./nixos/features/workstation-keys.nix;
         private-https = ./nixos/features/private-https.nix;
         workstation-vpn = ./nixos/features/workstation-vpn.nix;
         agent-environment = modules.load ./nixos/agent-environment.nix;
         agent-environments = modules.load ./nixos/features/agent-environments.nix;
+        vm-host = modules.load ./nixos/features/agent-environments.nix;
         common = ./nixos/common.nix;
         craft = ./nixos/features/craft.nix;
         desktop = modules.load ./nixos/features/desktop.nix;
