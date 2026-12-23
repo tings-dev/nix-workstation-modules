@@ -10,6 +10,14 @@
 }:
 let
   codexbar = import ../../pkgs/codexbar.nix { inherit lib pkgs; };
+  placeWindow = pkgs.writeShellApplication {
+    name = "place-codexbar-window";
+    runtimeInputs = [
+      pkgs.sway
+      pkgs.jq
+    ];
+    text = builtins.readFile ../scripts/place-codexbar-window.sh;
+  };
 in
 {
   options.workstation.features.codexbar.enable =
@@ -21,6 +29,16 @@ in
     home.packages = [
       codexbar
       codexbar.cli
+    ];
+
+    # Its windows are panels opened from the tray, so they float at the top
+    # right of the workspace instead of taking a tile. Qt reports the desktop
+    # file name as the app_id.
+    wayland.windowManager.sway.config.window.commands = [
+      {
+        criteria.app_id = "com.steipete.CodexBar";
+        command = "floating enable, exec ${lib.getExe placeWindow}";
+      }
     ];
 
     # Takes the place of the XDG autostart entry written by upstream's
