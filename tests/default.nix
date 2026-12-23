@@ -33,6 +33,7 @@ in
   workstation-builder = import ./workstation-builder.nix { inherit pkgs; };
   personal-data-runtime = import ./personal-data.nix { inherit workstation pkgs; };
   codex-reset-calendar = import ./codex-reset-calendar.nix { inherit pkgs; };
+  codexbar = import ./codexbar.nix { inherit workstation pkgs; };
   identity-routing = import ./identity.nix { inherit workstation pkgs; };
   syncthing-runtime = import ./syncthing.nix { inherit workstation pkgs; };
   atuin-runtime = import ./atuin.nix { inherit workstation pkgs; };

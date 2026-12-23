@@ -7,7 +7,7 @@ nixosConfigurations.laptop = workstation.lib.mkHost ./hosts/laptop;
 homeConfigurations.demo = workstation.lib.mkHome ./users/demo.nix;
 ```
 
-The helpers pass `workstation` to the host and home modules. Import features from `workstation.nixosModules` or `workstation.homeModules`. Individual modules can also be imported into an existing evaluation. Set `workstation.features.syncthing.enable = true` in a home under `mkHost` to configure the user's service, lingering and the host firewall rule. For a standalone home, the host administrator supplies lingering, Tailscale and the firewall rule.
+The helpers pass `workstation` to the host and home modules. Import features from `workstation.nixosModules` or `workstation.homeModules`. Individual modules can also be imported into an existing evaluation. Set `workstation.features.syncthing.enable = true` in a home under `mkHost` to configure the user's service, lingering and the host firewall rule. For a standalone home, the host administrator supplies lingering, Tailscale and the firewall rule. Set `workstation.features.codexbar.enable = true` in a home with the Sway seat to show the usage of AI coding providers in the tray.
 
 ## Platforms and profiles
 
