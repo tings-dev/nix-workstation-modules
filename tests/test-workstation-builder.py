@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -770,39 +773,72 @@ current.symlink_to(sys.argv[-1])
 class ReturnStoreSpaceTest(unittest.TestCase):
     """The closing steps of a run, with a fake collector and a fake trim."""
 
-    def close(self, failing=()):
-        """Run the steps; return their result and the commands they ran."""
+    def close(self, failing=(), stop_during=None):
+        """Run the steps; return their result, the commands they ran and the metrics they left."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in ("nix-collect-garbage", "fstrim"):
                 command = root / name
-                command.write_text(f'#!/bin/sh\necho "{name} $*" >> "{root}/log"\nexit {int(name in failing)}\n')
+                wait = "sleep 30" if name == stop_during else ":"
+                command.write_text(f'#!/bin/sh\necho "{name} $*" >> "{root}/log"\n{wait}\nexit {int(name in failing)}\n')
                 command.chmod(0o700)
-            result = subprocess.run(
-                ["bash", str(CLOSING_STEPS), "/some/store", "--delete-older-than", "3d"],
-                env=os.environ | {"PATH": f"{root}:{os.environ['PATH']}"}, capture_output=True, text=True,
+            metrics = root / "cleanup.prom"
+            process = subprocess.Popen(
+                ["bash", str(CLOSING_STEPS), str(metrics), "/some/store", "--delete-older-than", "3d"],
+                env=os.environ | {"PATH": f"{root}:{os.environ['PATH']}"}, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
             )
-            return result, (root / "log").read_text().splitlines()
+            if stop_during:
+                # As systemd stops a unit: every process of it gets the signal.
+                log = root / "log"
+                while not (log.exists() and stop_during in log.read_text()):
+                    time.sleep(0.05)
+                os.killpg(process.pid, signal.SIGTERM)
+            process.stdout, process.stderr = process.communicate(timeout=20)
+            self.metrics_mode = stat.S_IMODE(metrics.stat().st_mode) if metrics.exists() else None
+            return process, (root / "log").read_text().splitlines(), metrics.read_text() if metrics.exists() else ""
 
     BOTH = ["nix-collect-garbage --delete-older-than 3d", "fstrim --verbose /some/store"]
 
     def test_collects_garbage_and_then_trims_the_filesystem_of_the_store(self):
-        result, commands = self.close()
+        result, commands, _ = self.close()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, self.BOTH)
         self.assertEqual(result.stderr, "")
 
     def test_failing_collection_is_reported_and_does_not_prevent_the_trim(self):
-        result, commands = self.close(failing=["nix-collect-garbage"])
+        result, commands, _ = self.close(failing=["nix-collect-garbage"])
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(commands, self.BOTH)
         self.assertIn("garbage collection failed", result.stderr)
 
     def test_failing_trim_is_reported(self):
-        result, commands = self.close(failing=["fstrim"])
+        result, commands, _ = self.close(failing=["fstrim"])
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(commands, self.BOTH)
         self.assertIn("Trimming the filesystem of /some/store failed", result.stderr)
+
+    SUCCEEDED, FAILED = "workstation_builder_cleanup_success 1\n", "workstation_builder_cleanup_success 0\n"
+
+    def test_metrics_say_that_both_steps_succeeded(self):
+        _, _, metrics = self.close()
+        self.assertIn("# TYPE workstation_builder_cleanup_success gauge\n", metrics)
+        self.assertTrue(metrics.endswith(self.SUCCEEDED), metrics)
+        # Whatever ships the file reads it as another account.
+        self.assertEqual(self.metrics_mode, 0o644)
+
+    def test_metrics_say_that_a_step_failed(self):
+        for step in ("nix-collect-garbage", "fstrim"):
+            with self.subTest(step=step):
+                _, _, metrics = self.close(failing=[step])
+                self.assertTrue(metrics.endswith(self.FAILED), metrics)
+
+    def test_metrics_say_that_the_steps_were_stopped(self):
+        for step in ("nix-collect-garbage", "fstrim"):
+            with self.subTest(step=step):
+                result, _, metrics = self.close(stop_during=step)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(metrics.endswith(self.FAILED), metrics)
 
 
 class CostlyBuilderOnlyTest(unittest.TestCase):

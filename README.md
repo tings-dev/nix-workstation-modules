@@ -71,7 +71,9 @@ workstation.observability = {
     usernameFile = "/run/secrets/metrics-username";
     passwordFile = "/run/secrets/metrics-password";
   };
-  metricFiles.builder = config.workstation.builder.metricsFile; # on the builder
+  # On the builder: the result of a run, and of the closing steps after it.
+  metricFiles.builder = config.workstation.builder.metricsFile;
+  metricFiles.builder-cleanup = config.workstation.builder.cleanupMetricsFile;
   revision = self.rev or self.dirtyRev; # of the configuration repository
 };
 ```
@@ -88,16 +90,19 @@ The credential files only need to be readable by root; systemd hands them to the
 | `workstation_builder_published_info{revision}` | Commit of the last successful run |
 | `workstation_builder_host_build_success{built_host}` | 1 if the host built in the last run |
 | `workstation_builder_host_last_success_timestamp_seconds{built_host}` | When the host last built |
+| `workstation_builder_cleanup_success` | 1 if the closing steps of the last run collected garbage and trimmed the store's filesystem, 0 if one failed or they were stopped |
 | `workstation_builder_kept_size_bytes` | Size of the kept packages of the published hosts with their runtime dependencies |
 | `workstation_builder_run_duration_seconds` | How long the last run took |
 | `workstation_builder_step_duration_seconds{step}` | How long the last run spent on `update` (the lock) and on `check` (the flake checks) |
 | `workstation_builder_host_build_duration_seconds{built_host}` | How long the host's build took in the last run. Hosts share most packages, so the first one built carries the common part |
 
-The builder's metrics appear once its result file is listed in `metricFiles`. `host` names the sender on every metric, so the host a build was for is `built_host`. Useful alerts:
+The builder's metrics appear once its two files are listed in `metricFiles`. `host` names the sender on every metric, so the host a build was for is `built_host`. Useful alerts:
 
 ```promql
 time() - workstation_builder_last_success_timestamp_seconds > 48 * 3600
 workstation_builder_host_build_success == 0
+workstation_builder_activation_success == 0
+workstation_builder_cleanup_success == 0
 node_filesystem_avail_bytes{mountpoint="/nix"} / node_filesystem_size_bytes{mountpoint="/nix"} < 0.2
 ```
 

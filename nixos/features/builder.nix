@@ -125,6 +125,17 @@ in
         `workstation.observability.metricFiles` to ship it.
       '';
     };
+    cleanupMetricsFile = lib.mkOption {
+      type = lib.types.str;
+      default = "${stateDir}/cleanup.prom";
+      readOnly = true;
+      description = ''
+        Where the closing steps of a run leave, as Prometheus text, whether they
+        collected garbage and trimmed the store's filesystem. They run as root
+        after the job, so this is a file of its own. Hand it to
+        `workstation.observability.metricFiles` under another name.
+      '';
+    };
     cache = {
       enable = lib.mkEnableOption "serving the builder's store as a binary cache";
       port = lib.mkOption {
@@ -200,7 +211,7 @@ in
           config.nix.package
           pkgs.util-linux
         ];
-        script = "exec ${pkgs.runtimeShell} ${../../scripts/return-store-space.sh} ${builtins.storeDir} ${config.nix.gc.options}";
+        script = "exec ${pkgs.runtimeShell} ${../../scripts/return-store-space.sh} ${cfg.cleanupMetricsFile} ${builtins.storeDir} ${config.nix.gc.options}";
         restartIfChanged = false;
         stopIfChanged = false;
         serviceConfig = {
@@ -216,6 +227,7 @@ in
       systemd.tmpfiles.rules = [
         "d ${stateDir} 0755 ${cfg.user} - -"
         "f ${cfg.metricsFile} 0644 ${cfg.user} - -"
+        "f ${cfg.cleanupMetricsFile} 0644 root root -"
       ];
 
       systemd.timers.workstation-builder = lib.mkIf (cfg.schedule != null) {

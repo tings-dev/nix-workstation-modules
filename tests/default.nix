@@ -69,7 +69,8 @@ in
     assert builtins.elem "workstation-builder-cleanup.service" job.after;
     assert !(cleanup.serviceConfig ? User);
     assert cleanup.serviceConfig.TimeoutStartSec == "2h";
-    assert pkgs.lib.hasInfix "return-store-space.sh /nix/store ${c.nix.gc.options}" cleanup.script;
+    assert pkgs.lib.hasInfix "return-store-space.sh /var/lib/workstation-builder/cleanup.prom /nix/store ${c.nix.gc.options}" cleanup.script;
+    assert c.workstation.builder.cleanupMetricsFile == "/var/lib/workstation-builder/cleanup.prom";
     assert builtins.any (p: pkgs.lib.hasInfix "bash" (toString p)) job.path;
     assert pkgs.lib.hasInfix "tcp dport 5000 drop"
       c.networking.nftables.tables.workstation-cache.content;
