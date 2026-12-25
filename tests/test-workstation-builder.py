@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/workstation-builder.py"
 CLOSING_STEPS = SCRIPT.with_name("return-store-space.sh")
+ACTIVATION = SCRIPT.with_name("activate-built-system.sh")
 ACTIVATING = ["nixos-rebuild", "switch-to-configuration", "home-manager"]
 ORIGINAL_LOCK = '{"original": true}\n'
 MIB = 1024 * 1024
@@ -46,6 +48,7 @@ class WorkstationBuilderTest(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "commands.jsonl"
+        self.current_system = self.root / "current-system"
         home = self.root / "home"
         home.mkdir()
         self.env = os.environ | {
@@ -214,6 +217,22 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
 ''')
         for command in ACTIVATING:
             self.command(command, common + "log()\n")
+        self.command("nixos-rebuild", common + '''
+state = root / "state with spaces"
+for name in ("roots", "candidates"):
+    entry[name] = sorted(str(path.relative_to(state / name))
+                         for path in (state / name).rglob("*") if path.is_symlink())
+entry["published"] = subprocess.run(["git", "--git-dir", root / "remote.git", "show", "main:flake.lock"],
+                                    check=True, capture_output=True, text=True).stdout
+log()
+assert sys.argv[1:-1] == ["switch", "--no-reexec", "--store-path"], sys.argv
+assert sys.argv[-1] in valid(), sys.argv
+if os.environ.get("FAIL_ACTIVATION"):
+    sys.exit(4)
+current = root / "current-system"
+current.unlink(missing_ok=True)
+current.symlink_to(sys.argv[-1])
+''')
 
     def command(self, name, body):
         path = self.bin / name
@@ -226,6 +245,15 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
 
     def remote_git(self, *args):
         return self.git("--git-dir", str(self.remote), *args)
+
+    def self_activation(self, host="ant"):
+        """Options that turn self-activation on, as the builder feature does.
+
+        Its root unit is left out: the job runs what that unit runs.
+        """
+        command = ["bash", ACTIVATION, self.state / "candidates" / host, "nixos-rebuild"]
+        return ["--host", host, "--current-system", str(self.current_system),
+                "--activation-command", shlex.join(map(str, command))]
 
     def invoke(self, success=True, extra=(), **environment):
         before = len(self.commands())
@@ -240,7 +268,8 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout)
         for entry in self.commands()[before:]:
-            self.assertNotIn(entry["argv"][0], ACTIVATING, "the job must never activate")
+            if "--activation-command" not in extra:
+                self.assertNotIn(entry["argv"][0], ACTIVATING, "the job must not activate unasked")
             self.assertNotEqual(entry["argv"][:2], ["nix", "profile"])
             store_query = entry["argv"][1:2] in (["path-info"], ["derivation"], ["config"]) and ".#" not in " ".join(entry["argv"])
             if entry["argv"][0] != "nix-store" and not store_query:
@@ -482,6 +511,100 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.assertEqual(self.metrics()["workstation_builder_kept_size_bytes"], size)
         self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_HOSTS="ant")
         self.assertEqual(self.metrics()["workstation_builder_kept_size_bytes"], size)
+
+    def activations(self):
+        """The systems this run activated."""
+        return [argv[-1] for argv in self.ran("nixos-rebuild")]
+
+    def test_self_activation_switches_to_the_built_system_of_the_own_host(self):
+        self.invoke(extra=self.self_activation("gear"), LOCK_VERSION="one")
+        self.assertEqual(self.ran("nixos-rebuild"), [
+            ["nixos-rebuild", "switch", "--no-reexec", "--store-path", self.store("gear-one")]])
+        self.assertEqual(self.built_hosts(), ["ant", "gear"], "nothing is built again")
+        self.assertEqual(self.status()["status"], "ok")
+        self.assertEqual(self.status()["activation"], "ok")
+        self.assertIsNone(self.status()["error"])
+        self.assertEqual(self.metrics()["workstation_builder_run_success"], 1)
+        self.assertEqual(self.metrics()["workstation_builder_activation_success"], 1)
+
+    def test_self_activation_follows_the_publish_and_precedes_the_release(self):
+        self.invoke(LOCK_VERSION="one", STORE_VERSION="one")
+        self.invoke(extra=self.self_activation(), LOCK_VERSION="two", STORE_VERSION="two")
+        activation, = [entry for entry in self.run_commands if entry["argv"][0] == "nixos-rebuild"]
+        self.assertEqual(activation["published"], '{"updated": "two"}\n')
+        self.assertEqual(activation["candidates"], ["ant", "gear"])
+        # Whatever the switch does to this job, the published packages are safe.
+        self.assertEqual(activation["roots"], ["published/chat-two", "published/editor-two"])
+
+    def test_self_activation_does_not_need_a_changed_lock(self):
+        self.invoke(extra=self.self_activation())
+        self.assertIsNone(self.status()["pushed_commit"])
+        self.assertEqual(self.activations(), [self.store("ant-one")])
+
+    def test_running_system_is_not_activated_again(self):
+        self.invoke(extra=self.self_activation(), LOCK_VERSION="one")
+        self.assertEqual(self.activations(), [self.store("ant-one")])
+        self.invoke(extra=self.self_activation(), LOCK_VERSION="two")
+        self.assertEqual(self.activations(), [])
+        self.assertEqual(self.status()["status"], "ok")
+        self.assertIsNone(self.status()["activation"])
+        self.assertNotIn("workstation_builder_activation_success", self.metrics())
+        self.invoke(extra=self.self_activation(), LOCK_VERSION="three", STORE_VERSION="three")
+        self.assertEqual(self.activations(), [self.store("ant-three")])
+
+    def test_run_that_does_not_publish_does_not_activate(self):
+        for failure in ({"FAIL_HOSTS": "gear"}, {"FAIL_CHECK": "1"}, {"ADVANCE_REMOTE": str(self.remote)}):
+            with self.subTest(failure):
+                self.invoke(success=False, extra=self.self_activation(), LOCK_VERSION="one", **failure)
+                self.assertEqual(self.activations(), [])
+                self.assertIsNone(self.status()["activation"])
+                self.assertNotIn("activat", self.status()["error"].lower())
+
+    def test_without_self_activation_nothing_is_activated(self):
+        self.invoke(LOCK_VERSION="one")
+        self.assertEqual([entry for entry in self.run_commands if entry["argv"][0] in ACTIVATING], [])
+        self.assertIsNone(self.status()["activation"])
+        self.assertNotIn("workstation_builder_activation_success", self.metrics())
+
+    def test_failed_activation_fails_the_run_and_leaves_it_published(self):
+        self.invoke(LOCK_VERSION="one", STORE_VERSION="one")
+        self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_CHECK="1")
+        result = self.invoke(success=False, extra=self.self_activation(),
+                             LOCK_VERSION="three", STORE_VERSION="three", FAIL_ACTIVATION="1")
+        self.assertIn("Activation", result.stderr)
+        self.assertEqual(self.remote_git("show", "main:flake.lock"), '{"updated": "three"}')
+        status = self.status()
+        self.assertEqual(status["status"], "failed")
+        self.assertEqual(status["activation"], "failed")
+        self.assertIn("Activation", status["error"])
+        self.assertIn(self.store("ant-three"), status["error"])
+        self.assertEqual(status["pushed_commit"], self.remote_git("rev-parse", "main"))
+        self.assertEqual(status["hosts"], {"ant": "ok", "gear": "ok"})
+        self.assertEqual(self.metrics()["workstation_builder_run_success"], 0)
+        self.assertEqual(self.metrics()["workstation_builder_activation_success"], 0)
+        # As after a successful run: there is nothing to build again.
+        self.assertEqual(self.roots(), self.rooted(published="chat-three editor-three"))
+
+    def test_failed_activation_is_tried_again_by_the_next_run(self):
+        self.invoke(success=False, extra=self.self_activation(), LOCK_VERSION="one", FAIL_ACTIVATION="1")
+        self.invoke(extra=self.self_activation(), LOCK_VERSION="one")
+        self.assertEqual(self.activations(), [self.store("ant-one")])
+        self.assertEqual(self.status()["activation"], "ok")
+
+    def test_own_host_missing_from_the_flake_fails_the_activation(self):
+        self.invoke(success=False, extra=self.self_activation("bee"), LOCK_VERSION="one")
+        self.assertEqual(self.activations(), [])
+        self.assertIn("Activation failed: the flake declares no host bee", self.status()["error"])
+        self.assertEqual(self.status()["activation"], "failed")
+        self.assertEqual(self.remote_git("show", "main:flake.lock"), '{"updated": "one"}')
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one"))
+
+    def test_activation_needs_a_built_system(self):
+        result = subprocess.run(["bash", str(ACTIVATION), str(self.state / "candidates/ant"), "nixos-rebuild"],
+                                env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing was activated", result.stderr)
+        self.assertEqual(self.commands(), [])
 
     def test_stray_commit_and_files_in_clone_are_discarded(self):
         self.invoke(LOCK_VERSION="one")

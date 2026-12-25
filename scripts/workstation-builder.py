@@ -1,9 +1,12 @@
 """Update flake.lock in a clean clone, build every host, publish only if all build.
 
-The job never activates a system. The costly builder-only packages of the
-latest published generation stay registered as garbage-collector roots so they
-can be served as a binary cache; everything else a run built or fetched is
-released. A failed run keeps the ones it built as a second set for its retry.
+The costly builder-only packages of the latest published generation stay
+registered as garbage-collector roots so they can be served as a binary cache;
+everything else a run built or fetched is released. A failed run keeps the ones
+it built as a second set for its retry.
+The job activates nothing, unless it is given an activation command: then a run
+that built everything activates the system of the host it runs on, after
+publishing the lock and before releasing what it fetched.
 Each run leaves its result in status.json and, as Prometheus text, metrics.prom.
 """
 
@@ -31,6 +34,10 @@ PUBLISHED, FAILED = "published", "failed"
 
 class BuilderError(Exception):
     pass
+
+
+class ActivationError(BuilderError):
+    """The run did everything else: it published and keeps the packages."""
 
 
 FAILURES = (OSError, ValueError, subprocess.SubprocessError, BuilderError)
@@ -131,7 +138,8 @@ def metrics(status):
             lines.extend(f"{name}{labels} {value}" for labels, value in samples)
 
     gauge("workstation_builder_run_success",
-          "Whether the last run built every host and check and published the lock.",
+          "Whether the last run built every host and check, published the lock and, "
+          "where it has to, activated the builder's own system.",
           [("", int(status["status"] == "ok"))])
     gauge("workstation_builder_last_run_timestamp_seconds", "When the last run finished.",
           [("", seconds(status["finished_at"]))])
@@ -139,6 +147,9 @@ def metrics(status):
           [("", seconds(success["finished_at"]))] if success["finished_at"] else [])
     gauge("workstation_builder_published_info", "Commit of the last successful run.",
           [(f'{{revision="{success["commit"]}"}}', 1)] if success["commit"] else [])
+    gauge("workstation_builder_activation_success",
+          "Whether the last run activated the builder's own system, if it tried to.",
+          [("", int(status["activation"] == "ok"))] if status["activation"] else [])
     gauge("workstation_builder_host_build_success", "Whether the host built in the last run.",
           [(f'{{built_host="{host}"}}', int(result == "ok")) for host, result in sorted(status["hosts"].items())])
     durations = status["durations"]
@@ -239,6 +250,24 @@ class Builder:
                 f"Pushing to {self.args.branch} failed (did the remote move?); nothing was published."
             ) from error
         return self.git("rev-parse", "HEAD", capture=True).strip()
+
+    def activate(self):
+        """Activate the system built for this job's host; return None if it is already running."""
+        link = self.candidates / self.args.host
+        if not link.is_symlink():
+            raise ActivationError(f"Activation failed: the flake declares no host {self.args.host}. "
+                                  "The lock stays published.")
+        system = link.resolve()
+        if system == Path(self.args.current_system).resolve():
+            print(f"{system} is already running; nothing to activate.")
+            return None
+        print(f"Activating {system}", flush=True)
+        # The command finds the system through the link, a root that lasts until
+        # the end of the run. By then the system profile holds the system.
+        if not succeeds("sh", "-c", self.args.activation_command, cwd=self.checkout):
+            raise ActivationError(f"Activation of {system} failed, with the command: "
+                                  f"{self.args.activation_command}. The lock stays published.")
+        return "ok"
 
     def add_root(self, link, store_path):
         # nix-store replaces the link and registers it as an indirect root; a
@@ -345,7 +374,7 @@ class Builder:
 
     def run(self):
         status = {"finished_at": None, "base_commit": None, "pushed_commit": None, "update": None,
-                  "hosts": {}, "check": None, "status": "failed", "error": None,
+                  "hosts": {}, "check": None, "activation": None, "status": "failed", "error": None,
                   "last_success": self.last_success(), "kept_size": None,
                   "durations": {"run": None, "update": None, "check": None, "hosts": {}}}
         durations = status["durations"]
@@ -375,7 +404,16 @@ class Builder:
             systems = [os.readlink(self.candidates / host) for host in hosts]
             self.keep(PUBLISHED, self.costly(self.path_info(systems, closure=True)))
             remove(self.roots / FAILED)
+            # Last, so that neither a failed activation nor a switch that takes
+            # this job down costs the other hosts the packages just published.
+            if self.args.activation_command:
+                status["activation"] = self.activate()
             status["status"] = "ok"
+        except ActivationError as error:
+            # Everything built, so there is nothing to keep for a retry.
+            status["activation"] = "failed"
+            status["error"] = str(error)
+            raise
         except FAILURES as error:
             status["error"] = str(error)
             # A run that never got to building has nothing to put in the place
@@ -410,7 +448,15 @@ def main():
                         help="Own size from which a builder-only package is costly enough to keep.")
     parser.add_argument("--update-command", default="nix flake update",
                         help="Shell command that updates flake.lock, run in the clone.")
+    parser.add_argument("--host", help="Name of the host this job runs on, as the flake calls it.")
+    parser.add_argument("--activation-command",
+                        help="Shell command that activates the system to which candidates/HOST in the state "
+                             "directory points. Without it the job activates nothing.")
+    parser.add_argument("--current-system", default="/run/current-system",
+                        help="Link to the running system, which is not activated again.")
     args = parser.parse_args()
+    if args.activation_command and not args.host:
+        parser.error("--activation-command needs --host")
     builder = Builder(args)
     try:
         with builder.locked():

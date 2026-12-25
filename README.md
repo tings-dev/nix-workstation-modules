@@ -37,7 +37,7 @@ Features under `nixosModules` and `homeModules` remain importable one by one, fo
 
 ### Builder
 
-Import `nixosModules.builder` on the one host that maintains the pinned inputs of a configuration repository. A daily job works in its own clone under `/var/lib/workstation-builder`: it updates `flake.lock`, builds every `nixosConfigurations` system and the flake checks, and commits and pushes the lock only when all of them succeed. It never activates a system. After publishing, it keeps the costly builder-only packages of all hosts as garbage-collector roots: those that no cache the host trusts has signed, that other hosts are able to fetch, and whose own size is at least `keepThresholdMiB` (10 by default). A failed run also keeps the ones it built, until the next run that gets to building. Every run, successful or not, ends with a garbage collection and a trim of the store's filesystem in `workstation-builder-cleanup.service`, and the next run waits for both. A further collection runs daily at 12:00. Both also delete system generations older than 3 days; `nix.gc.options` sets this for the two of them.
+Import `nixosModules.builder` on the one host that maintains the pinned inputs of a configuration repository. A daily job works in its own clone under `/var/lib/workstation-builder`: it updates `flake.lock`, builds every `nixosConfigurations` system and the flake checks, and commits and pushes the lock only when all of them succeed. It activates nothing unless `selfActivation` is on. After publishing, it keeps the costly builder-only packages of all hosts as garbage-collector roots: those that no cache the host trusts has signed, that other hosts are able to fetch, and whose own size is at least `keepThresholdMiB` (10 by default). A failed run also keeps the ones it built, until the next run that gets to building. Every run, successful or not, ends with a garbage collection and a trim of the store's filesystem in `workstation-builder-cleanup.service`, and the next run waits for both. A further collection runs daily at 12:00. Both also delete system generations older than 3 days; `nix.gc.options` sets this for the two of them.
 
 ```nix
 workstation.builder = {
@@ -50,7 +50,9 @@ workstation.builder = {
 };
 ```
 
-Start a run by hand with `systemctl start workstation-builder` and read it with `journalctl -u workstation-builder`, and its closing steps with `journalctl -u workstation-builder-cleanup`. The outcome of the last run is in `/var/lib/workstation-builder/status.json`, and as Prometheus text in `metrics.prom` beside it. If the account has run `gh auth login`, the job uses that token for GitHub.
+With `selfActivation = true`, a run that built everything also activates the system it built for the builder itself, unless that system is already running. It does so after publishing and before it releases what it fetched, with a live switch and without building anything again. `nixosConfigurations` must name the builder after its `networking.hostName`. If activation fails, the run counts as failed, but the lock stays published and the kept packages stay. The switch runs as root in `workstation-builder-activate.service`, which a polkit rule lets the job's account start. That account, and anyone who can push to the repository, therefore effectively has root on the builder. A new kernel takes effect at the next reboot, which stays a manual step.
+
+Start a run by hand with `systemctl start workstation-builder` and read it with `journalctl -u workstation-builder`, its activation with `journalctl -u workstation-builder-activate -u nixos-rebuild-switch-to-configuration`, and its closing steps with `journalctl -u workstation-builder-cleanup`. The outcome of the last run is in `/var/lib/workstation-builder/status.json`, and as Prometheus text in `metrics.prom` beside it. If the account has run `gh auth login`, the job uses that token for GitHub.
 
 ### Observability
 
@@ -80,7 +82,8 @@ The credential files only need to be readable by root; systemd hands them to the
 | --- | --- |
 | `node_filesystem_avail_bytes` and the other host metrics | Disks, including `/nix`, memory, CPU and network |
 | `workstation_system_info{revision}` | Configuration revision the host runs, when `revision` is set |
-| `workstation_builder_run_success` | 1 if the builder's last run built everything and published |
+| `workstation_builder_run_success` | 1 if the builder's last run built everything, published and, with `selfActivation`, did not fail to activate |
+| `workstation_builder_activation_success` | 1 if the last run activated the builder's own system, 0 if that failed. Absent if it did not try |
 | `workstation_builder_last_success_timestamp_seconds` | When the last successful run finished |
 | `workstation_builder_published_info{revision}` | Commit of the last successful run |
 | `workstation_builder_host_build_success{built_host}` | 1 if the host built in the last run |

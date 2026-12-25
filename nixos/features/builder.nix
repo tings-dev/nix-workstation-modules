@@ -1,7 +1,8 @@
 # Builder: the one host that updates the pinned inputs, builds every host of a
 # configuration repository and publishes the lock when all of them build. It
 # keeps the costly builder-only packages of what it published and can serve them
-# as a binary cache. Every run ends by returning the space of everything else.
+# as a binary cache. On request it activates its own new system. Every run ends
+# by returning the space of everything else.
 # Import on a single host.
 {
   config,
@@ -13,6 +14,10 @@ let
   cfg = config.workstation.builder;
   stateDir = "/var/lib/workstation-builder";
   cleanupUnit = "workstation-builder-cleanup.service";
+  activationUnit = "workstation-builder-activate.service";
+  hostName = config.networking.hostName;
+  activationCommand = "${config.systemd.package}/bin/systemctl --no-ask-password start ${activationUnit}";
+  activationOptions = lib.optionalString cfg.selfActivation " --host ${lib.escapeShellArg hostName} --activation-command ${lib.escapeShellArg activationCommand}";
   job = pkgs.writeShellScript "workstation-builder" ''
     set -eu
     # Use the account's GitHub login, when it has one, to stay clear of the
@@ -30,7 +35,7 @@ let
       --git-name ${lib.escapeShellArg cfg.gitName} \
       --git-email ${lib.escapeShellArg cfg.gitEmail} \
       --keep-threshold-mib ${toString cfg.keepThresholdMiB} \
-      --update-command ${lib.escapeShellArg cfg.updateCommand}
+      --update-command ${lib.escapeShellArg cfg.updateCommand}${activationOptions}
   '';
 in
 {
@@ -87,14 +92,36 @@ in
         the whole package it wraps.
       '';
     };
+    selfActivation = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether a run that built every host and published the lock also activates
+        the system it built for this host, with a live switch and without
+        building anything again. The flake must name that system after
+        `networking.hostName`. Nothing happens when it is already running. A
+        failed activation marks the run as failed; the lock stays published.
+
+        This effectively gives the account in `workstation.builder.user` root on
+        this host, as well as anyone who can push to the repository: they decide
+        what is built and activated, with nobody looking at it first. The
+        account may start the root unit `${activationUnit}`, through a polkit
+        rule, and needs no other permission.
+
+        Changed services restart while the job runs, and a system that breaks
+        the network leaves the host unreachable. A new kernel waits for a
+        reboot, which the job never does. A system activated by hand that is not
+        in the repository is replaced by the next run.
+      '';
+    };
     metricsFile = lib.mkOption {
       type = lib.types.str;
       default = "${stateDir}/metrics.prom";
       readOnly = true;
       description = ''
         Where the job leaves the result of its last run as Prometheus text:
-        per host, whether it built and when it last did, and the size of the
-        packages it keeps. Hand it to
+        per host, whether it built and when it last did, whether this host's own
+        activation succeeded, and the size of the packages it keeps. Hand it to
         `workstation.observability.metricFiles` to ship it.
       '';
     };
@@ -210,6 +237,45 @@ in
         options = "--delete-older-than 3d";
       };
     }
+
+    (lib.mkIf cfg.selfActivation {
+      # Activation needs root, which the job's account need not be able to
+      # become. The job starts this unit and waits for it.
+      systemd.services.workstation-builder-activate = {
+        description = "Activate the system a builder run built for this host";
+        path = [ config.nix.package ];
+        environment.HOME = "/root";
+        # The job's candidate link is where the two meet: it exists only during
+        # a run and keeps the system from being collected.
+        script = "exec ${pkgs.runtimeShell} ${../../scripts/activate-built-system.sh} ${stateDir}/candidates/${hostName} ${config.system.build.nixos-rebuild}/bin/nixos-rebuild";
+        # The switch must not stop the unit that waits for it, not even when the
+        # new system has no such unit any more. The same goes for the job below.
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig.X-StopOnRemoval = false;
+        serviceConfig = {
+          Type = "oneshot";
+          # A switch that hangs must not hold back the end of the run.
+          TimeoutStartSec = "30min";
+        };
+      };
+      systemd.services.workstation-builder.unitConfig.X-StopOnRemoval = false;
+
+      security.polkit = {
+        enable = true;
+        extraConfig = ''
+          // The builder job may start the activation of what it built.
+          polkit.addRule(function(action, subject) {
+            if (action.id == "org.freedesktop.systemd1.manage-units" &&
+                action.lookup("unit") == "${activationUnit}" &&
+                action.lookup("verb") == "start" &&
+                subject.user == ${builtins.toJSON cfg.user}) {
+              return polkit.Result.YES;
+            }
+          });
+        '';
+      };
+    })
 
     (lib.mkIf cfg.cache.enable {
       services.harmonia.cache = {

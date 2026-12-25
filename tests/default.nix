@@ -50,6 +50,9 @@ in
       c = profiles.builder.config;
       job = c.systemd.services.workstation-builder;
       cleanup = c.systemd.services.workstation-builder-cleanup;
+      on = profiles.self-activating-builder.config;
+      activatingJob = on.systemd.services.workstation-builder;
+      activation = on.systemd.services.workstation-builder-activate;
     in
     assert job.serviceConfig.User == "fixture";
     assert c.systemd.timers.workstation-builder.timerConfig.OnCalendar == "*-*-* 02:00:00";
@@ -70,7 +73,35 @@ in
     assert builtins.any (p: pkgs.lib.hasInfix "bash" (toString p)) job.path;
     assert pkgs.lib.hasInfix "tcp dport 5000 drop"
       c.networking.nftables.tables.workstation-cache.content;
-    c.system.build.toplevel;
+    # Self-activation is something a host opts in to.
+    assert !c.workstation.builder.selfActivation;
+    assert !(c.systemd.services ? workstation-builder-activate);
+    assert !(pkgs.lib.hasInfix "--activation-command" job.serviceConfig.ExecStart.text);
+    assert !(pkgs.lib.hasInfix "workstation-builder" c.security.polkit.extraConfig);
+    assert pkgs.lib.hasInfix "--host fixture-builder " activatingJob.serviceConfig.ExecStart.text;
+    assert pkgs.lib.hasInfix "/bin/systemctl --no-ask-password start workstation-builder-activate.service'"
+      activatingJob.serviceConfig.ExecStart.text;
+    # The root unit activates what the job built, and only the job's account may start it.
+    assert !(activation.serviceConfig ? User);
+    assert activation.serviceConfig.Type == "oneshot";
+    assert activation.serviceConfig.TimeoutStartSec == "30min";
+    assert pkgs.lib.hasInfix
+      "activate-built-system.sh /var/lib/workstation-builder/candidates/fixture-builder /nix/store/"
+      activation.script;
+    assert pkgs.lib.hasSuffix "/bin/nixos-rebuild" activation.script;
+    assert on.security.polkit.enable;
+    assert pkgs.lib.hasInfix ''action.lookup("unit") == "workstation-builder-activate.service"'' on.security.polkit.extraConfig;
+    assert pkgs.lib.hasInfix ''action.lookup("verb") == "start"'' on.security.polkit.extraConfig;
+    assert pkgs.lib.hasInfix ''subject.user == "fixture"'' on.security.polkit.extraConfig;
+    # Neither is stopped by the switch, also when the new system lacks the unit.
+    assert pkgs.lib.all (
+      unit:
+      !unit.restartIfChanged && !unit.stopIfChanged && !unit.unitConfig.X-StopOnRemoval
+    ) [ activatingJob activation ];
+    pkgs.linkFarm "feature-builder" {
+      default = c.system.build.toplevel;
+      self-activation = on.system.build.toplevel;
+    };
   # Building the system also runs `alloy validate` on the configuration.
   feature-observability =
     let

@@ -22,7 +22,7 @@ let
       };
     };
 in
-{
+rec {
   desktop-dev = host "fixture-desktop" [
     workstation.nixosPlatforms.physical-zfs
     workstation.nixosProfiles.desktop-dev
@@ -103,6 +103,10 @@ in
       home-manager.users.fixture = user "terminal-dev";
     }
   ];
+
+  self-activating-builder = builder.extendModules {
+    modules = [ { workstation.builder.selfActivation = true; } ];
+  };
 
   observability = host "fixture-observed" [
     workstation.nixosPlatforms.proxmox-vm
