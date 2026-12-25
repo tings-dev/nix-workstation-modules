@@ -1,7 +1,9 @@
 """Update flake.lock in a clean clone, build every host, publish only if all build.
 
-The job never activates a system. The last two published builds of each host
-stay registered as garbage-collector roots so they can be served as a cache.
+The job never activates a system. The costly builder-only packages of the
+latest published generation stay registered as garbage-collector roots so they
+can be served as a binary cache; everything else a run built or fetched is
+released. A failed run keeps the ones it built as a second set for its retry.
 Each run leaves its result in status.json and, as Prometheus text, metrics.prom.
 """
 
@@ -23,19 +25,25 @@ import time
 COMMIT_MESSAGE = "chore: update flake.lock"
 # Host names become directory names and parts of a flake attribute path.
 HOST_NAME = re.compile(r"[A-Za-z0-9_-]+")
+# The two sets of kept packages, as directories of roots.
+PUBLISHED, FAILED = "published", "failed"
 
 
 class BuilderError(Exception):
     pass
 
 
+FAILURES = (OSError, ValueError, subprocess.SubprocessError, BuilderError)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def run(*command, cwd=None, env=None, capture=False):
+def run(*command, cwd=None, env=None, capture=False, stdin=None):
     result = subprocess.run(
         [str(part) for part in command], cwd=cwd, env=env,
+        input=None if stdin is None else stdin.encode(),
         stdout=subprocess.PIPE if capture else None, check=True,
     )
     return result.stdout.decode() if capture else None
@@ -77,6 +85,38 @@ def is_timestamp(value):
     return True
 
 
+def is_builder_only(info, upstream):
+    """Whether no upstream cache, given by the names of their keys, signed the path."""
+    return not any(signature.partition(":")[0] in upstream for signature in info["signatures"])
+
+
+def is_substitutable(derivation):
+    """Whether other hosts may fetch what the derivation builds.
+
+    With structured attributes, as buildEnv has them, the environment does not
+    show `allowSubstitutes`. In the environment a false value is "".
+    """
+    if derivation.get("structuredAttrs"):
+        return derivation["structuredAttrs"].get("allowSubstitutes", True)
+    return derivation["env"].get("allowSubstitutes", "1") == "1"
+
+
+def costly_builder_only(paths, derivations, upstream, threshold):
+    """The store paths worth keeping, out of `nix path-info` metadata.
+
+    Those are the builder-only packages other hosts are able to fetch and whose
+    own size reaches the threshold. `derivations` holds the known ones by path;
+    a path without one is not a package.
+    """
+    return sorted(
+        path for path, info in paths.items()
+        if info["narSize"] >= threshold
+        and is_builder_only(info, upstream)
+        and info["deriver"] in derivations
+        and is_substitutable(derivations[info["deriver"]])
+    )
+
+
 def metrics(status):
     """The run as Prometheus text, for a textfile collector.
 
@@ -111,6 +151,9 @@ def metrics(status):
           [(f'{{built_host="{host}"}}', taken) for host, taken in sorted(durations["hosts"].items())])
     gauge("workstation_builder_host_last_success_timestamp_seconds", "When the host last built.",
           [(f'{{built_host="{host}"}}', seconds(built)) for host, built in sorted(success["hosts"].items())])
+    gauge("workstation_builder_kept_size_bytes",
+          "Size of the kept builder-only packages of the published hosts with their runtime dependencies.",
+          [("", status["kept_size"])] if status["kept_size"] is not None else [])
     return "\n".join(lines) + "\n"
 
 
@@ -167,12 +210,14 @@ class Builder:
                 raise BuilderError(f"Unsupported host name: {host!r}")
         return hosts
 
+    def system(self, host):
+        return f".#nixosConfigurations.{host}.config.system.build.toplevel"
+
     def build(self, host):
         link = self.candidates / host
         link.unlink(missing_ok=True)
         print(f"Building {host}", flush=True)
-        built = succeeds("nix", "build", f".#nixosConfigurations.{host}.config.system.build.toplevel",
-                         "--out-link", link, cwd=self.checkout)
+        built = succeeds("nix", "build", self.system(host), "--out-link", link, cwd=self.checkout)
         return "ok" if built and link.is_symlink() else "failed"
 
     def publish(self):
@@ -200,21 +245,90 @@ class Builder:
         # renamed link would leave the registered root dangling.
         run("nix-store", "--add-root", link, "--realise", store_path, capture=True)
 
-    def promote(self, hosts):
-        for host in hosts:
-            target = os.readlink(self.candidates / host)
-            directory = self.roots / host
-            current = directory / "current"
-            if current.is_symlink() and os.readlink(current) == target:
-                continue
-            directory.mkdir(parents=True, exist_ok=True)
-            if current.is_symlink():
-                self.add_root(directory / "previous", os.readlink(current))
-            self.add_root(current, target)
-            print(f"Published {host}: {target}")
-        for directory in self.roots.iterdir():
-            if directory.name not in hosts:
-                remove(directory)
+    def path_info(self, paths, closure=False):
+        """Metadata of the store paths, on request with all their runtime dependencies."""
+        shown = json.loads(run("nix", "path-info", "--json", "--json-format", "1",
+                               *(["--recursive"] if closure else []), "--stdin",
+                               stdin="\n".join(paths), capture=True))
+        return {path: info for path, info in shown.items() if info}
+
+    def costly(self, paths):
+        """Select from the paths by their metadata, looking up what that needs."""
+        # A key and a signature made with it start with the same name.
+        upstream = {key.partition(":")[0] for key in
+                    run("nix", "config", "show", "trusted-public-keys", capture=True).split()}
+        # The store does not always have the derivation a path names.
+        derivers = {Path(info["deriver"]).name: info["deriver"] for info in paths.values()
+                    if is_builder_only(info, upstream) and info["deriver"] and os.path.exists(info["deriver"])}
+        shown = json.loads(run("nix", "derivation", "show", "--stdin",
+                               stdin="\n".join(derivers.values()), capture=True))
+        if shown.get("version") != 4:
+            raise BuilderError("`nix derivation show` answers in a format this job does not know.")
+        derivations = {derivers[name]: derivation for name, derivation in shown["derivations"].items()}
+        return costly_builder_only(paths, derivations, upstream, self.args.keep_threshold_mib * 1024 * 1024)
+
+    def keep(self, name, paths):
+        """Make the paths the roots of the set; the old ones go last."""
+        directory = self.roots / name
+        directory.mkdir(parents=True, exist_ok=True)
+        wanted = {Path(path).name: path for path in paths}
+        for link, path in wanted.items():
+            if not (directory / link).is_symlink():
+                self.add_root(directory / link, path)
+                print(f"Keeping {path}")
+        for link in directory.iterdir():
+            if link.name not in wanted:
+                remove(link)
+
+    def kept(self, name):
+        directory = self.roots / name
+        return [os.readlink(link) for link in directory.iterdir()] if directory.is_dir() else []
+
+    def keep_built(self, hosts):
+        """Keep what a failed run built of the hosts, so a retry need not build it again."""
+        try:
+            outputs = set()
+            for host in hosts:
+                # The host may have no system to look at, but what it would
+                # consist of is known, unless it does not even evaluate.
+                try:
+                    derivation = run("nix", "path-info", "--derivation", self.system(host),
+                                     cwd=self.checkout, capture=True).strip()
+                except subprocess.CalledProcessError:
+                    print(f"{host} does not evaluate; nothing built only for it is kept.", file=sys.stderr)
+                    continue
+                outputs.update(run("nix-store", "--query", "--requisites", "--include-outputs", derivation,
+                                   capture=True).split())
+            paths = self.path_info(path for path in outputs if not path.endswith(".drv"))
+            # Paths with a content address are downloads, such as sources.
+            built = self.costly({path: info for path, info in paths.items() if not info["ca"]})
+            self.keep(FAILED, set(built) - set(self.kept(PUBLISHED)))
+        except FAILURES as error:
+            print(f"Could not keep what this run built: {error}", file=sys.stderr)
+
+    def replace_whole_systems(self):
+        """Root the packages of the published systems instead of the systems.
+
+        Earlier versions of this job rooted two whole systems per host, as
+        <host>/current and <host>/previous.
+        """
+        if not self.roots.is_dir():
+            return
+        hosts = [directory for directory in self.roots.iterdir() if directory.name not in (PUBLISHED, FAILED)]
+        if not hosts:
+            return
+        systems = [os.readlink(directory / "current") for directory in hosts if (directory / "current").exists()]
+        self.keep(PUBLISHED, self.costly(self.path_info(systems, closure=True)))
+        for directory in hosts:
+            remove(directory)
+
+    def kept_size(self):
+        """Bytes the published set takes with its runtime dependencies, if that can be told."""
+        try:
+            return sum(info["narSize"] for info in self.path_info(self.kept(PUBLISHED), closure=True).values())
+        except FAILURES as error:
+            print(f"Could not measure the kept packages: {error}", file=sys.stderr)
+            return None
 
     def last_success(self):
         """What the previous run recorded as last successes, if it is usable."""
@@ -232,12 +346,13 @@ class Builder:
     def run(self):
         status = {"finished_at": None, "base_commit": None, "pushed_commit": None, "update": None,
                   "hosts": {}, "check": None, "status": "failed", "error": None,
-                  "last_success": self.last_success(),
+                  "last_success": self.last_success(), "kept_size": None,
                   "durations": {"run": None, "update": None, "check": None, "hosts": {}}}
         durations = status["durations"]
         started = time.monotonic()
         hosts = None
         try:
+            self.replace_whole_systems()
             status["base_commit"] = self.sync()
             print(f"Updating inputs: {self.args.update_command}", flush=True)
             updated, durations["update"] = timed(
@@ -247,9 +362,6 @@ class Builder:
                 raise BuilderError("The lock update command failed. Nothing was published.")
             hosts = self.hosts()
             self.candidates.mkdir(exist_ok=True)
-            for stale in self.candidates.iterdir():
-                if stale.name not in hosts:
-                    remove(stale)
             for host in hosts:
                 status["hosts"][host], durations["hosts"][host] = timed(lambda: self.build(host))
             checked, durations["check"] = timed(lambda: succeeds("nix", "flake", "check", cwd=self.checkout))
@@ -260,13 +372,20 @@ class Builder:
             if failed:
                 raise BuilderError(f"Failed: {', '.join(failed)}. Nothing was published.")
             status["pushed_commit"] = self.publish()
-            self.roots.mkdir(exist_ok=True)
-            self.promote(hosts)
+            systems = [os.readlink(self.candidates / host) for host in hosts]
+            self.keep(PUBLISHED, self.costly(self.path_info(systems, closure=True)))
+            remove(self.roots / FAILED)
             status["status"] = "ok"
-        except (OSError, ValueError, subprocess.SubprocessError, BuilderError) as error:
+        except FAILURES as error:
             status["error"] = str(error)
+            # A run that never got to building has nothing to put in the place
+            # of what an earlier failed run built.
+            if status["hosts"]:
+                self.keep_built(hosts)
             raise
         finally:
+            remove(self.candidates)
+            status["kept_size"] = self.kept_size()
             finished = status["finished_at"] = now()
             durations["run"] = round(time.monotonic() - started, 3)
             success = status["last_success"]
@@ -287,6 +406,8 @@ def main():
     parser.add_argument("--branch", default="main")
     parser.add_argument("--git-name", default="workstation-builder")
     parser.add_argument("--git-email", default="workstation-builder@localhost")
+    parser.add_argument("--keep-threshold-mib", type=int, default=10,
+                        help="Own size from which a builder-only package is costly enough to keep.")
     parser.add_argument("--update-command", default="nix flake update",
                         help="Shell command that updates flake.lock, run in the clone.")
     args = parser.parse_args()
@@ -294,7 +415,7 @@ def main():
     try:
         with builder.locked():
             builder.run()
-    except (OSError, ValueError, subprocess.SubprocessError, BuilderError) as error:
+    except FAILURES as error:
         print(f"Workstation builder: {error}", file=sys.stderr)
         return 1
     print("All hosts and checks built.")

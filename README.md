@@ -37,7 +37,7 @@ Features under `nixosModules` and `homeModules` remain importable one by one, fo
 
 ### Builder
 
-Import `nixosModules.builder` on the one host that maintains the pinned inputs of a configuration repository. A daily job works in its own clone under `/var/lib/workstation-builder`: it updates `flake.lock`, builds every `nixosConfigurations` system and the flake checks, and commits and pushes the lock only when all of them succeed. It never activates a system. The last two published builds of each host stay registered as garbage-collector roots; a daily collection removes the rest.
+Import `nixosModules.builder` on the one host that maintains the pinned inputs of a configuration repository. A daily job works in its own clone under `/var/lib/workstation-builder`: it updates `flake.lock`, builds every `nixosConfigurations` system and the flake checks, and commits and pushes the lock only when all of them succeed. It never activates a system. After publishing, it keeps the costly builder-only packages of all hosts as garbage-collector roots: those that no cache the host trusts has signed, that other hosts are able to fetch, and whose own size is at least `keepThresholdMiB` (10 by default). A failed run also keeps the ones it built, until the next run that gets to building. A daily collection removes the rest.
 
 ```nix
 workstation.builder = {
@@ -85,6 +85,7 @@ The credential files only need to be readable by root; systemd hands them to the
 | `workstation_builder_published_info{revision}` | Commit of the last successful run |
 | `workstation_builder_host_build_success{built_host}` | 1 if the host built in the last run |
 | `workstation_builder_host_last_success_timestamp_seconds{built_host}` | When the host last built |
+| `workstation_builder_kept_size_bytes` | Size of the kept packages of the published hosts with their runtime dependencies |
 | `workstation_builder_run_duration_seconds` | How long the last run took |
 | `workstation_builder_step_duration_seconds{step}` | How long the last run spent on `update` (the lock) and on `check` (the flake checks) |
 | `workstation_builder_host_build_duration_seconds{built_host}` | How long the host's build took in the last run. Hosts share most packages, so the first one built carries the common part |

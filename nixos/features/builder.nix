@@ -1,6 +1,7 @@
 # Builder: the one host that updates the pinned inputs, builds every host of a
 # configuration repository and publishes the lock when all of them build. It
-# can also serve what it built as a binary cache. Import on a single host.
+# keeps the costly builder-only packages of what it published and can serve them
+# as a binary cache. Import on a single host.
 {
   config,
   lib,
@@ -26,6 +27,7 @@ let
       --branch ${lib.escapeShellArg cfg.branch} \
       --git-name ${lib.escapeShellArg cfg.gitName} \
       --git-email ${lib.escapeShellArg cfg.gitEmail} \
+      --keep-threshold-mib ${toString cfg.keepThresholdMiB} \
       --update-command ${lib.escapeShellArg cfg.updateCommand}
   '';
 in
@@ -70,13 +72,27 @@ in
       defaultText = lib.literalExpression ''"workstation-builder@''${config.networking.hostName}"'';
       description = "Author and committer address of the lock commits.";
     };
+    keepThresholdMiB = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 10;
+      description = ''
+        Own size, in MiB, from which the job keeps a builder-only package of the
+        latest published generation: one that carries no signature of a cache in
+        `nix.settings.trusted-public-keys`, while its derivation lets other hosts
+        fetch it. The package stays in the store with its runtime dependencies.
+        Smaller ones are not kept, so other hosts build those themselves. A low
+        value keeps far more than the packages it adds: a thin wrapper brings
+        the whole package it wraps.
+      '';
+    };
     metricsFile = lib.mkOption {
       type = lib.types.str;
       default = "${stateDir}/metrics.prom";
       readOnly = true;
       description = ''
         Where the job leaves the result of its last run as Prometheus text:
-        per host, whether it built and when it last did. Hand it to
+        per host, whether it built and when it last did, and the size of the
+        packages it keeps. Hand it to
         `workstation.observability.metricFiles` to ship it.
       '';
     };
@@ -153,8 +169,9 @@ in
         };
       };
 
-      # Everything the job has not registered as a root goes daily: the last
-      # two published builds of each host stay, as does this host's system.
+      # Everything the job has not registered as a root goes daily: the costly
+      # builder-only packages of the published hosts stay, as do those a failed
+      # run built and this host's own system.
       nix.gc = {
         automatic = true;
         dates = "12:00";

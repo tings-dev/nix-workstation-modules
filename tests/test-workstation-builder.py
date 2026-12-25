@@ -1,6 +1,7 @@
 """Exercise the builder job with real Git repositories and fake Nix tools."""
 
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,24 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/workstation-builder.py"
 ACTIVATING = ["nixos-rebuild", "switch-to-configuration", "home-manager"]
 ORIGINAL_LOCK = '{"original": true}\n'
+MIB = 1024 * 1024
+UPSTREAM_KEYS = "cache.example.org-1:a2V5 mirror.example.net-1:a2V5"
+# What the systems consist of. By default every host has a package, none of its
+# derivation's attributes is set and no cache signed it. Paths get the run's
+# STORE_VERSION as a suffix. A build-time package is not in the built system.
+PACKAGES = {
+    "editor-source": {"mib": 900, "ca": "fixed:sha256:x", "build_time": True},
+    "generator": {"mib": 11, "build_time": True},
+    "library": {"mib": 50, "signatures": ["cache.example.org-1:c2ln"]},
+    "editor": {"mib": 400, "references": ["library"]},
+    "browser": {"mib": 300, "signatures": ["mirror.example.net-1:c2ln"]},
+    "browser-wrapper": {"mib": 1, "references": ["browser"]},
+    "chat": {"mib": 30, "hosts": ["ant"]},
+    "flake-source": {"mib": 60, "deriver": False},
+    "units": {"mib": 20, "env": {"allowSubstitutes": ""}},
+    "system-path": {"mib": 200, "structuredAttrs": {"allowSubstitutes": False},
+                    "references": ["editor", "browser-wrapper"]},
+}
 
 
 class WorkstationBuilderTest(unittest.TestCase):
@@ -34,7 +53,9 @@ class WorkstationBuilderTest(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
             "BUILDER_TEST_LOG": str(self.log),
             "BUILDER_TEST_ROOT": str(self.root),
+            "TRUSTED_KEYS": UPSTREAM_KEYS,
         }
+        (self.root / "packages.json").write_text(json.dumps(PACKAGES))
         self.git("init", "--quiet", "--bare", "--initial-branch=main", str(self.remote), cwd=self.root)
         seed = self.root / "seed"
         self.git("clone", "--quiet", str(self.remote), str(seed), cwd=self.root)
@@ -49,6 +70,40 @@ class WorkstationBuilderTest(unittest.TestCase):
         common = '''
 import json, os, pathlib, subprocess, sys
 root = pathlib.Path(os.environ["BUILDER_TEST_ROOT"])
+store, database = root / "store", root / "store.json"
+version = os.environ.get("STORE_VERSION", "one")
+def valid():
+    return json.loads(database.read_text()) if database.exists() else {}
+def register(paths):
+    database.write_text(json.dumps(valid() | paths))
+def closure(paths, known):
+    seen, queue = set(), list(paths)
+    while queue:
+        path = queue.pop()
+        if path not in seen:
+            seen.add(path)
+            queue.extend(known[path]["references"])
+    return seen
+def packages(host):
+    """Everything the host's system needs, dependencies first, itself last."""
+    found = {name: package for name, package in json.loads((root / "packages.json").read_text()).items()
+             if host in package.get("hosts", [host])}
+    return found | {host: {"mib": 20, "env": {"allowSubstitutes": ""}, "references": [
+        name for name, package in found.items() if not package.get("build_time")]}}
+def path_of(name):
+    return str(store / f"{name}-{version}")
+def instantiate(host):
+    """Write the derivations of the host's system, as evaluating it does."""
+    store.mkdir(exist_ok=True)
+    wanted = packages(host)
+    for name, package in wanted.items():
+        pathlib.Path(path_of(name) + ".drv").write_text(json.dumps(
+            {key: package[key] for key in ("env", "structuredAttrs") if key in package} | {"name": name}))
+    return path_of(host) + ".drv", wanted
+def host_of(attribute):
+    prefix, suffix = ".#nixosConfigurations.", ".config.system.build.toplevel"
+    assert attribute.startswith(prefix) and attribute.endswith(suffix), attribute
+    return attribute[len(prefix):-len(suffix)]
 entry = {"argv": [pathlib.Path(sys.argv[0]).name, *sys.argv[1:]], "cwd": os.getcwd()}
 def log():
     with pathlib.Path(os.environ["BUILDER_TEST_LOG"]).open("a") as stream:
@@ -66,11 +121,9 @@ elif args == ["eval", "--json", ".#nixosConfigurations", "--apply", "builtins.at
 elif args[0] == "build":
     entry["files"] = sorted(os.listdir("."))
     entry["flake.nix"] = pathlib.Path("flake.nix").read_text()
-    log()
-    prefix, suffix = ".#nixosConfigurations.", ".config.system.build.toplevel"
-    assert args[1].startswith(prefix) and args[1].endswith(suffix), args
     assert args[2] == "--out-link" and len(args) == 4, args
-    host = args[1][len(prefix):-len(suffix)]
+    host = host_of(args[1])
+    entry["built"] = []
     remote, marker = os.environ.get("ADVANCE_REMOTE"), root / "advanced"
     if remote and not marker.exists():
         marker.touch()
@@ -80,24 +133,73 @@ elif args[0] == "build":
         commit = git("-c", "user.name=Other", "-c", "user.email=other@example.invalid",
                      "commit-tree", tree, "-p", "main", "-m", "concurrent")
         git("update-ref", "refs/heads/main", commit)
-    if host in os.environ.get("FAIL_HOSTS", "").split():
-        sys.exit(1)
-    store = root / "store" / (host + "-" + os.environ.get("STORE_VERSION", "one"))
-    store.mkdir(parents=True, exist_ok=True)
-    pathlib.Path(args[3]).symlink_to(store)
+    failing = [*os.environ.get("FAIL_HOSTS", "").split(), *os.environ.get("FAIL_PACKAGES", "").split()]
+    _, wanted = instantiate(host)
+    for name, package in wanted.items():
+        path = path_of(name)
+        if name in failing:
+            log()
+            sys.exit(1)
+        if path in valid():
+            continue
+        pathlib.Path(path).mkdir()
+        register({path: {
+            "narSize": package["mib"] * 1024 * 1024, "signatures": package.get("signatures", []),
+            "deriver": path + ".drv" if package.get("deriver", True) else None, "ca": package.get("ca"),
+            "references": [path, *map(path_of, package.get("references", []))]}})
+        entry["built"].append(name)
+    log()
+    pathlib.Path(args[3]).symlink_to(path_of(host))
 elif args[:2] == ["flake", "check"]:
     log()
     sys.exit(1 if os.environ.get("FAIL_CHECK") else 0)
+elif args == ["config", "show", "trusted-public-keys"]:
+    log()
+    print(os.environ["TRUSTED_KEYS"])
+elif args[:4] == ["path-info", "--json", "--json-format", "1"]:
+    assert args[-1] == "--stdin" and args[4:-1] in ([], ["--recursive"]), args
+    log()
+    if os.environ.get("FAIL_PATH_INFO"):
+        sys.exit(1)
+    known, paths = valid(), sys.stdin.read().split()
+    if "--recursive" in args:
+        paths = closure(paths, known)
+    print(json.dumps({path: known.get(path) for path in paths}))
+elif args[:2] == ["path-info", "--derivation"]:
+    log()
+    host, = map(host_of, args[2:])
+    if host in os.environ.get("FAIL_EVALUATION", "").split():
+        sys.exit(1)
+    print(instantiate(host)[0])
+elif args == ["derivation", "show", "--stdin"]:
+    log()
+    shown = {}
+    for path in map(pathlib.Path, sys.stdin.read().split()):
+        if not path.exists():
+            sys.exit(f"error: path '{path}' is not a valid store path")
+        shown[path.name] = {"env": {}} | json.loads(path.read_text())
+    print(json.dumps({"derivations": shown, "version": 4}))
 else:
     log()
     raise AssertionError(args)
 ''')
         self.command("nix-store", common + '''
-log()
 args = sys.argv[1:]
+if args[:3] == ["--query", "--requisites", "--include-outputs"]:
+    log()
+    derivation, = map(pathlib.Path, args[3:])
+    assert derivation.exists(), derivation
+    known = valid()
+    paths = [path_of(name) for name in packages(json.loads(derivation.read_text())["name"])]
+    print("\\n".join([*(path + ".drv" for path in paths),
+                     *sorted(closure([path for path in paths if path in known], known))]))
+    sys.exit()
+roots = pathlib.Path(args[1]).parents[1]
+entry["roots"] = sorted(str(path.relative_to(roots)) for path in roots.rglob("*") if path.is_symlink())
+log()
 assert args[0] == "--add-root" and args[2] == "--realise" and len(args) == 4, args
 link, target = pathlib.Path(args[1]), args[3]
-assert pathlib.Path(target).is_dir(), target
+assert target in valid(), target
 temporary = link.with_name(link.name + ".tmp")
 temporary.unlink(missing_ok=True)
 temporary.symlink_to(target)
@@ -139,9 +241,11 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         for entry in self.commands()[before:]:
             self.assertNotIn(entry["argv"][0], ACTIVATING, "the job must never activate")
             self.assertNotEqual(entry["argv"][:2], ["nix", "profile"])
-            if entry["argv"][0] != "nix-store":
+            store_query = entry["argv"][1:2] in (["path-info"], ["derivation"], ["config"]) and ".#" not in " ".join(entry["argv"])
+            if entry["argv"][0] != "nix-store" and not store_query:
                 self.assertEqual(entry["cwd"], str(self.checkout), "only the job's own clone is used")
         self.run_commands = self.commands()[before:]
+        self.assertEqual(self.links("candidates"), {}, "no candidate survives the end of a run")
         return result
 
     def commands(self, name=None):
@@ -155,6 +259,27 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
     def built_hosts(self):
         return [argv[2].split(".")[2] for argv in self.ran("nix", "build")]
 
+    def built_packages(self):
+        return [name for entry in self.run_commands for name in entry.get("built", [])]
+
+    def added_roots(self):
+        return self.ran("nix-store", "--add-root")
+
+    def collect_garbage(self):
+        """Delete what no link of the job reaches; derivers of the rest stay."""
+        database = self.root / "store.json"
+        known = json.loads(database.read_text())
+        live, queue = set(), [*self.links("roots").values(), *self.links("candidates").values()]
+        while queue:
+            path = queue.pop()
+            if path not in live:
+                live.add(path)
+                queue.extend(known[path]["references"])
+        for path in known.keys() - live:
+            Path(path).rmdir()
+            Path(path + ".drv").unlink(missing_ok=True)
+        database.write_text(json.dumps({path: known[path] for path in live}))
+
     def status(self):
         return json.loads((self.state / "status.json").read_text())
 
@@ -164,15 +289,21 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         return {series: float(value) for series, value in
                 (line.rsplit(" ", 1) for line in lines if not line.startswith("#"))}
 
+    def links(self, name):
+        """Every link below a directory of the state and where it points."""
+        directory = self.state / name
+        return {str(path.relative_to(directory)): os.readlink(path)
+                for path in sorted(directory.rglob("*")) if path.is_symlink()}
+
     def roots(self):
-        """Every link below roots/ and where it points."""
-        if not (self.state / "roots").exists():
-            return {}
-        return {str(path.relative_to(self.state / "roots")): os.readlink(path)
-                for path in sorted((self.state / "roots").rglob("*")) if path.is_symlink()}
+        return self.links("roots")
 
     def store(self, name):
         return str(self.root / "store" / name)
+
+    def rooted(self, **sets):
+        """The links expected below roots/ for these store paths of each set."""
+        return {f"{kept}/{name}": self.store(name) for kept, names in sets.items() for name in names.split()}
 
     def test_happy_path_pushes_lock_with_configured_identity_and_publishes_roots(self):
         base = self.remote_git("rev-parse", "main")
@@ -186,11 +317,10 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.assertEqual(self.remote_git("show", "main:flake.lock"), '{"updated": "one"}')
         self.assertEqual(self.built_hosts(), ["ant", "gear"])
         self.assertEqual(len(self.ran("nix", "flake", "check")), 1)
-        self.assertEqual(self.roots(), {"ant/current": self.store("ant-one"),
-                                        "gear/current": self.store("gear-one")})
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one"))
         self.assertEqual(sorted(self.ran("nix-store")), [
-            ["nix-store", "--add-root", str(self.state / "roots/ant/current"), "--realise", self.store("ant-one")],
-            ["nix-store", "--add-root", str(self.state / "roots/gear/current"), "--realise", self.store("gear-one")],
+            ["nix-store", "--add-root", str(self.state / "roots/published" / name), "--realise", self.store(name)]
+            for name in ("chat-one", "editor-one")
         ])
         status = self.status()
         self.assertEqual(status["status"], "ok")
@@ -204,13 +334,13 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
 
     def test_failing_host_builds_the_others_and_publishes_nothing(self):
         self.invoke(LOCK_VERSION="one")
-        head, roots = self.remote_git("rev-parse", "main"), self.roots()
+        head = self.remote_git("rev-parse", "main")
         result = self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_HOSTS="ant")
         self.assertIn("ant", result.stderr)
         self.assertEqual(self.built_hosts(), ["ant", "gear"])
         self.assertEqual(self.remote_git("rev-parse", "main"), head)
-        self.assertEqual(self.roots(), roots)
-        self.assertEqual(self.ran("nix-store"), [])
+        self.assertEqual({link: path for link, path in self.roots().items() if link.startswith("published/")},
+                         self.rooted(published="chat-one editor-one"))
         status = self.status()
         self.assertEqual(status["status"], "failed")
         self.assertEqual(status["hosts"], {"ant": "failed", "gear": "ok"})
@@ -222,7 +352,7 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         result = self.invoke(success=False, LOCK_VERSION="one", FAIL_CHECK="1")
         self.assertIn("nix flake check", result.stderr)
         self.assertEqual(self.remote_git("rev-parse", "main"), head)
-        self.assertEqual(self.roots(), {})
+        self.assertEqual(self.roots(), self.rooted(failed="chat-one editor-one generator-one"))
         self.assertEqual(self.status()["check"], "failed")
         self.assertEqual(self.status()["status"], "failed")
 
@@ -230,27 +360,127 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         head = self.remote_git("rev-parse", "main")
         self.invoke()
         self.assertEqual(self.remote_git("rev-parse", "main"), head)
-        self.assertEqual(self.roots(), {"ant/current": self.store("ant-one"),
-                                        "gear/current": self.store("gear-one")})
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one"))
         self.assertIsNone(self.status()["pushed_commit"])
         self.assertEqual(self.status()["status"], "ok")
 
-    def test_roots_keep_the_last_two_published_builds(self):
+    def test_roots_are_the_costly_builder_only_packages_of_the_latest_published_generation(self):
         self.invoke(LOCK_VERSION="one", STORE_VERSION="one")
         self.invoke(LOCK_VERSION="two", STORE_VERSION="two")
-        self.assertEqual(self.roots(), {
-            "ant/current": self.store("ant-two"), "ant/previous": self.store("ant-one"),
-            "gear/current": self.store("gear-two"), "gear/previous": self.store("gear-one"),
-        })
-        self.invoke(LOCK_VERSION="three", STORE_VERSION="three")
-        expected = {
-            "ant/current": self.store("ant-three"), "ant/previous": self.store("ant-two"),
-            "gear/current": self.store("gear-three"), "gear/previous": self.store("gear-two"),
-        }
+        expected = self.rooted(published="chat-two editor-two")
         self.assertEqual(self.roots(), expected)
-        self.invoke(LOCK_VERSION="three", STORE_VERSION="three")
+        self.invoke(LOCK_VERSION="two", STORE_VERSION="two")
         self.assertEqual(self.roots(), expected)
-        self.assertEqual(self.ran("nix-store"), [], "an unchanged build must not touch its roots")
+        self.assertEqual(self.added_roots(), [], "an unchanged build must not touch its roots")
+        self.collect_garbage()
+        self.assertEqual(sorted(path.name for path in (self.root / "store").iterdir() if path.is_dir()),
+                         ["chat-two", "editor-two", "library-two"])
+
+    def test_new_roots_exist_before_old_ones_are_removed(self):
+        self.invoke(LOCK_VERSION="one", STORE_VERSION="one")
+        self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_CHECK="1")
+        old = self.rooted(published="chat-one editor-one", failed="chat-two editor-two generator-two")
+        self.assertEqual(self.roots(), old)
+        self.invoke(LOCK_VERSION="three", STORE_VERSION="three")
+        additions = [entry for entry in self.run_commands if "roots" in entry]
+        self.assertEqual(len(additions), 2)
+        for entry in additions:
+            self.assertLessEqual(set(old), set(entry["roots"]))
+        self.assertEqual(self.roots(), self.rooted(published="chat-three editor-three"))
+
+    def test_threshold_decides_what_is_costly(self):
+        self.invoke(extra=["--keep-threshold-mib", "31"], LOCK_VERSION="one")
+        self.assertEqual(self.roots(), self.rooted(published="editor-one"))
+        self.invoke(extra=["--keep-threshold-mib", "1"], LOCK_VERSION="two")
+        self.assertEqual(self.roots(), self.rooted(published="browser-wrapper-one chat-one editor-one"))
+
+    def test_upstream_caches_are_the_ones_the_host_trusts(self):
+        self.invoke(LOCK_VERSION="one", TRUSTED_KEYS="cache.example.org-1:a2V5")
+        self.assertEqual(self.roots(), self.rooted(published="browser-one chat-one editor-one"))
+
+    def test_failed_run_keeps_the_builder_only_packages_it_built_for_the_retry(self):
+        self.invoke(LOCK_VERSION="one", STORE_VERSION="one")
+        self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_PACKAGES="browser-wrapper")
+        self.assertEqual(self.status()["hosts"], {"ant": "failed", "gear": "failed"})
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one", failed="editor-two generator-two"))
+
+        self.collect_garbage()
+        self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_HOSTS="ant gear")
+        self.assertNotIn("editor", self.built_packages())
+        self.assertNotIn("generator", self.built_packages())
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one",
+                                                   failed="chat-two editor-two generator-two"))
+
+        self.collect_garbage()
+        self.invoke(success=False, LOCK_VERSION="three", STORE_VERSION="three", FAIL_HOSTS="ant")
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one",
+                                                   failed="chat-three editor-three generator-three"))
+
+        self.collect_garbage()
+        self.invoke(LOCK_VERSION="three", STORE_VERSION="three")
+        self.assertFalse({"chat", "editor", "generator"} & set(self.built_packages()))
+        self.assertEqual(self.roots(), self.rooted(published="chat-three editor-three"))
+
+    def test_failed_run_adds_only_what_is_not_published_already(self):
+        self.invoke(LOCK_VERSION="one")
+        self.invoke(success=False, LOCK_VERSION="two", FAIL_CHECK="1")
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one", failed="generator-one"))
+
+    def test_host_that_does_not_evaluate_leaves_the_packages_of_the_others(self):
+        self.invoke(success=False, LOCK_VERSION="one", FAIL_HOSTS="ant", FAIL_EVALUATION="ant")
+        self.assertEqual(self.roots(), self.rooted(failed="editor-one generator-one"))
+        self.assertIn("ant", self.status()["error"])
+
+    def test_run_that_builds_nothing_leaves_the_packages_of_the_failed_one(self):
+        self.invoke(success=False, LOCK_VERSION="one", FAIL_CHECK="1")
+        self.invoke(success=False, extra=["--update-command", "custom-update"], FAIL_UPDATE="1")
+        self.assertEqual(self.roots(), self.rooted(failed="chat-one editor-one generator-one"))
+
+    def test_failure_to_select_packages_keeps_the_old_ones_and_fails_the_run(self):
+        self.invoke(LOCK_VERSION="one")
+        self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_PATH_INFO="1")
+        self.assertEqual(self.roots(), self.rooted(published="chat-one editor-one"))
+        self.assertEqual(self.status()["status"], "failed")
+        self.assertEqual(self.status()["pushed_commit"], self.remote_git("rev-parse", "main"))
+        self.assertNotIn("workstation_builder_kept_size_bytes", self.metrics())
+
+    def whole_system_roots(self):
+        """Leave the state as the job did when it rooted whole systems."""
+        for version in ("one", "two"):
+            self.invoke(LOCK_VERSION=version, STORE_VERSION=version)
+        for link in (self.state / "roots/published").iterdir():
+            link.unlink()
+        (self.state / "roots/published").rmdir()
+        for host in ("ant", "gear"):
+            directory = self.state / "roots" / host
+            directory.mkdir()
+            (directory / "current").symlink_to(self.store(f"{host}-two"))
+            (directory / "previous").symlink_to(self.store(f"{host}-one"))
+            candidate = self.state / "candidates" / host
+            candidate.parent.mkdir(exist_ok=True)
+            candidate.symlink_to(self.store(f"{host}-two"))
+
+    def test_first_run_removes_the_whole_system_roots(self):
+        self.whole_system_roots()
+        self.invoke(LOCK_VERSION="three", STORE_VERSION="three")
+        self.assertEqual(self.roots(), self.rooted(published="chat-three editor-three"))
+        self.assertEqual([path.name for path in (self.state / "roots").iterdir()], ["published"])
+
+    def test_first_run_that_fails_still_keeps_the_published_packages(self):
+        self.whole_system_roots()
+        self.invoke(success=False, extra=["--update-command", "custom-update"], FAIL_UPDATE="1")
+        self.assertEqual(self.roots(), self.rooted(published="chat-two editor-two"))
+        self.assertEqual([path.name for path in (self.state / "roots").iterdir()], ["published"])
+        for entry in self.run_commands:
+            if "roots" in entry:
+                self.assertLessEqual({"ant/current", "gear/current"}, set(entry["roots"]))
+
+    def test_metrics_report_the_size_of_the_kept_packages_with_their_dependencies(self):
+        self.invoke(LOCK_VERSION="one")
+        size = (400 + 50 + 30) * MIB
+        self.assertEqual(self.metrics()["workstation_builder_kept_size_bytes"], size)
+        self.invoke(success=False, LOCK_VERSION="two", STORE_VERSION="two", FAIL_HOSTS="ant")
+        self.assertEqual(self.metrics()["workstation_builder_kept_size_bytes"], size)
 
     def test_stray_commit_and_files_in_clone_are_discarded(self):
         self.invoke(LOCK_VERSION="one")
@@ -283,20 +513,16 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.assertIn("Pushing", result.stderr)
         self.assertEqual(self.remote_git("log", "-1", "--format=%s", "main"), "concurrent")
         self.assertEqual(self.remote_git("show", "main:flake.lock"), '{"updated": "one"}')
-        self.assertEqual(self.roots(), roots)
-        self.assertEqual(self.ran("nix-store"), [])
+        self.assertEqual(self.roots(), roots | self.rooted(failed="chat-two editor-two generator-two"))
         status = self.status()
         self.assertEqual(status["status"], "failed")
         self.assertIsNone(status["pushed_commit"])
         self.assertEqual(status["hosts"], {"ant": "ok", "gear": "ok"})
 
-    def test_removed_host_loses_its_roots(self):
+    def test_package_of_a_removed_host_loses_its_root(self):
         self.invoke(LOCK_VERSION="one")
-        self.assertIn("gear/current", self.roots())
-        self.invoke(LOCK_VERSION="two", HOSTS="ant")
-        self.assertEqual(self.roots(), {"ant/current": self.store("ant-one")})
-        self.assertFalse((self.state / "roots/gear").exists())
-        self.assertFalse((self.state / "candidates/gear").is_symlink())
+        self.invoke(LOCK_VERSION="two", HOSTS="gear")
+        self.assertEqual(self.roots(), self.rooted(published="editor-one"))
 
     def test_custom_update_command_replaces_nix_flake_update(self):
         command = ["--update-command", "custom-update --nested-first 'two words'"]
@@ -415,6 +641,44 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.assertEqual(self.commands(), [])
         self.assertFalse((self.state / "status.json").exists())
         self.assertFalse(self.checkout.exists())
+
+
+class CostlyBuilderOnlyTest(unittest.TestCase):
+    """The selection rule on its own, as a function of path metadata."""
+
+    def selected(self, info=None, derivation=None, threshold=10 * MIB):
+        specification = importlib.util.spec_from_file_location("workstation_builder", SCRIPT)
+        job = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(job)
+        path = {"narSize": 10 * MIB, "signatures": [], "deriver": "/store/editor.drv"} | (info or {})
+        derivations = {"/store/editor.drv": {"env": {}} | (derivation or {})}
+        return job.costly_builder_only({"/store/editor": path}, derivations, {"cache.example.org-1"},
+                                       threshold) == ["/store/editor"]
+
+    def test_unsigned_path_of_the_threshold_size_is_selected(self):
+        self.assertTrue(self.selected())
+        self.assertFalse(self.selected({"narSize": 10 * MIB - 1}))
+        self.assertFalse(self.selected(threshold=10 * MIB + 1))
+
+    def test_only_the_signature_of_an_upstream_cache_excludes_a_path(self):
+        self.assertFalse(self.selected({"signatures": ["other-1:c2ln", "cache.example.org-1:c2ln"]}))
+        self.assertTrue(self.selected({"signatures": ["other-1:c2ln", "cache.example.org-10:c2ln"]}))
+
+    def test_path_without_a_known_derivation_is_excluded(self):
+        self.assertFalse(self.selected({"deriver": None}))
+        self.assertFalse(self.selected({"deriver": "/store/collected.drv"}))
+
+    def test_local_only_derivation_is_excluded(self):
+        # `false` is the empty string in the environment of a derivation.
+        self.assertFalse(self.selected(derivation={"env": {"allowSubstitutes": ""}}))
+        self.assertTrue(self.selected(derivation={"env": {"allowSubstitutes": "1"}}))
+
+    def test_local_only_derivation_with_structured_attributes_is_excluded(self):
+        # As buildEnv declares it: nothing of it shows in the environment.
+        derivation = {"env": {"out": "/store/system-path"}, "structuredAttrs": {"allowSubstitutes": False}}
+        self.assertFalse(self.selected(derivation=derivation))
+        self.assertTrue(self.selected(derivation=derivation | {"structuredAttrs": {"allowSubstitutes": True}}))
+        self.assertTrue(self.selected(derivation=derivation | {"structuredAttrs": {"pname": "editor"}}))
 
 
 if __name__ == "__main__":

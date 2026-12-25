@@ -52,6 +52,8 @@ in
     in
     assert job.serviceConfig.User == "fixture";
     assert c.systemd.timers.workstation-builder.timerConfig.OnCalendar == "*-*-* 02:00:00";
+    assert c.workstation.builder.keepThresholdMiB == 10;
+    assert pkgs.lib.hasInfix "--keep-threshold-mib 10 " job.serviceConfig.ExecStart.text;
     assert c.services.harmonia.cache.enable;
     assert builtins.elem 5000 c.networking.firewall.interfaces.wt0.allowedTCPPorts;
     assert !(builtins.elem 5000 c.networking.firewall.allowedTCPPorts);
