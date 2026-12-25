@@ -49,6 +49,7 @@ in
     let
       c = profiles.builder.config;
       job = c.systemd.services.workstation-builder;
+      cleanup = c.systemd.services.workstation-builder-cleanup;
     in
     assert job.serviceConfig.User == "fixture";
     assert c.systemd.timers.workstation-builder.timerConfig.OnCalendar == "*-*-* 02:00:00";
@@ -58,6 +59,14 @@ in
     assert builtins.elem 5000 c.networking.firewall.interfaces.wt0.allowedTCPPorts;
     assert !(builtins.elem 5000 c.networking.firewall.allowedTCPPorts);
     assert c.nix.gc.dates == [ "12:00" ];
+    assert c.nix.gc.options == "--delete-older-than 3d";
+    # Every end of a run starts the closing steps, and a run waits for them.
+    assert job.onSuccess == [ "workstation-builder-cleanup.service" ];
+    assert job.onFailure == [ "workstation-builder-cleanup.service" ];
+    assert builtins.elem "workstation-builder-cleanup.service" job.after;
+    assert !(cleanup.serviceConfig ? User);
+    assert cleanup.serviceConfig.TimeoutStartSec == "2h";
+    assert pkgs.lib.hasInfix "return-store-space.sh /nix/store ${c.nix.gc.options}" cleanup.script;
     assert builtins.any (p: pkgs.lib.hasInfix "bash" (toString p)) job.path;
     assert pkgs.lib.hasInfix "tcp dport 5000 drop"
       c.networking.nftables.tables.workstation-cache.content;

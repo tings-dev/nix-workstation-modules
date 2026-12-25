@@ -12,6 +12,7 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/workstation-builder.py"
+CLOSING_STEPS = SCRIPT.with_name("return-store-space.sh")
 ACTIVATING = ["nixos-rebuild", "switch-to-configuration", "home-manager"]
 ORIGINAL_LOCK = '{"original": true}\n'
 MIB = 1024 * 1024
@@ -641,6 +642,44 @@ sys.exit(1 if os.environ.get("FAIL_UPDATE") else 0)
         self.assertEqual(self.commands(), [])
         self.assertFalse((self.state / "status.json").exists())
         self.assertFalse(self.checkout.exists())
+
+
+class ReturnStoreSpaceTest(unittest.TestCase):
+    """The closing steps of a run, with a fake collector and a fake trim."""
+
+    def close(self, failing=()):
+        """Run the steps; return their result and the commands they ran."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("nix-collect-garbage", "fstrim"):
+                command = root / name
+                command.write_text(f'#!/bin/sh\necho "{name} $*" >> "{root}/log"\nexit {int(name in failing)}\n')
+                command.chmod(0o700)
+            result = subprocess.run(
+                ["bash", str(CLOSING_STEPS), "/some/store", "--delete-older-than", "3d"],
+                env=os.environ | {"PATH": f"{root}:{os.environ['PATH']}"}, capture_output=True, text=True,
+            )
+            return result, (root / "log").read_text().splitlines()
+
+    BOTH = ["nix-collect-garbage --delete-older-than 3d", "fstrim --verbose /some/store"]
+
+    def test_collects_garbage_and_then_trims_the_filesystem_of_the_store(self):
+        result, commands = self.close()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, self.BOTH)
+        self.assertEqual(result.stderr, "")
+
+    def test_failing_collection_is_reported_and_does_not_prevent_the_trim(self):
+        result, commands = self.close(failing=["nix-collect-garbage"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands, self.BOTH)
+        self.assertIn("garbage collection failed", result.stderr)
+
+    def test_failing_trim_is_reported(self):
+        result, commands = self.close(failing=["fstrim"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands, self.BOTH)
+        self.assertIn("Trimming the filesystem of /some/store failed", result.stderr)
 
 
 class CostlyBuilderOnlyTest(unittest.TestCase):

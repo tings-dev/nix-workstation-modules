@@ -1,7 +1,8 @@
 # Builder: the one host that updates the pinned inputs, builds every host of a
 # configuration repository and publishes the lock when all of them build. It
 # keeps the costly builder-only packages of what it published and can serve them
-# as a binary cache. Import on a single host.
+# as a binary cache. Every run ends by returning the space of everything else.
+# Import on a single host.
 {
   config,
   lib,
@@ -11,6 +12,7 @@
 let
   cfg = config.workstation.builder;
   stateDir = "/var/lib/workstation-builder";
+  cleanupUnit = "workstation-builder-cleanup.service";
   job = pkgs.writeShellScript "workstation-builder" ''
     set -eu
     # Use the account's GitHub login, when it has one, to stay clear of the
@@ -128,7 +130,15 @@ in
       systemd.services.workstation-builder = {
         description = "Update pinned inputs, build every host and publish the lock";
         wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
+        after = [
+          "network-online.target"
+          # A run does not start while the closing steps of the last one are
+          # still going: its start waits for them.
+          cleanupUnit
+        ];
+        # However a run ends, its closing steps follow.
+        onSuccess = [ cleanupUnit ];
+        onFailure = [ cleanupUnit ];
         path = [
           config.nix.package
           pkgs.git
@@ -154,6 +164,26 @@ in
         };
       };
 
+      # The closing steps need root, which the job's account need not be able to
+      # become. In a unit of their own their failure is visible without changing
+      # what the run recorded, and a shutdown can interrupt them.
+      systemd.services.workstation-builder-cleanup = {
+        description = "Collect garbage and trim the store's filesystem after a builder run";
+        path = [
+          config.nix.package
+          pkgs.util-linux
+        ];
+        script = "exec ${pkgs.runtimeShell} ${../../scripts/return-store-space.sh} ${builtins.storeDir} ${config.nix.gc.options}";
+        restartIfChanged = false;
+        stopIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          # Ample for both steps; a step that hangs must not hold back the next
+          # run for ever.
+          TimeoutStartSec = "2h";
+        };
+      };
+
       # The result file exists before the first run, so whatever ships it
       # does not report a missing file until then.
       systemd.tmpfiles.rules = [
@@ -169,13 +199,15 @@ in
         };
       };
 
-      # Everything the job has not registered as a root goes daily: the costly
+      # Everything the job has not registered as a root goes: the costly
       # builder-only packages of the published hosts stay, as do those a failed
-      # run built and this host's own system.
+      # run built and this host's own system. The closing steps of a run collect
+      # with the same options; the daily collection is for what is built by hand
+      # during the day.
       nix.gc = {
         automatic = true;
         dates = "12:00";
-        options = "--delete-older-than 14d";
+        options = "--delete-older-than 3d";
       };
     }
 
