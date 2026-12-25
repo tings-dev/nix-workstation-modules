@@ -58,6 +58,9 @@ in
     # Everyday calculations and unit conversions.
     gnome-calculator
 
+    # Markdown notes kept as plain files in a vault.
+    obsidian
+
     # Matrix clients. Fractal is the native GTK4 one that Stylix themes; Element
     # covers what it still lacks, such as threads, spaces management and
     # cross-signing setup.
