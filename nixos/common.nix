@@ -30,6 +30,7 @@
     btop
     curl
     git
+    gocryptfs
     htop
     jq
     just
