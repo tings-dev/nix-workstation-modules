@@ -184,6 +184,10 @@ in
           mountDir = shareUnit name tag;
         in
         lib.nameValuePair mountDir {
+          # QEMU cannot reconnect to a replaced backend, and a changed service
+          # would also stop its socket, which the VM requires. A host update
+          # stages the new backend for the next VM start.
+          restartIfChanged = false;
           # Keep the filesystem backend alive until QEMU has completed ACPI
           # shutdown, including the guest unmounting its virtiofs filesystems.
           before = [ "${unit name}.service" ];

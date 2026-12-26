@@ -59,6 +59,11 @@ pkgs.testers.runNixOSTest {
     specialisation.shared.configuration.workstation.virtualMachines.test-vm.shares = {
       inherit project;
     };
+    # A host update that changes only the share's service, as a package update does.
+    specialisation.shared-updated.configuration = {
+      workstation.virtualMachines.test-vm.shares = { inherit project; };
+      systemd.services."workstation-share-test-vm.project".environment.FIXTURE_UPDATE = "1";
+    };
     networking.useDHCP = false;
     workstation.agentBootstrapFlake = "path:${fixture}";
     nix.settings.experimental-features = [
@@ -108,6 +113,18 @@ pkgs.testers.runNixOSTest {
     host.succeed("agent-env start test-vm", timeout=360)
     host.succeed(remote + " 'echo shared > ~/project/probe'")
     assert host.succeed("cat /srv/project/probe").strip() == "shared"
+    share = "workstation-share-test-vm.project.service"
+    invocations = f"systemctl show workstation-vm-test-vm.service {share} -p InvocationID --value"
+    before = host.succeed(invocations)
+    host.succeed(original + "/specialisation/shared-updated/bin/switch-to-configuration test")
+    assert host.succeed(invocations) == before, "a host update restarted the VM or its share"
+    host.succeed(f"systemctl is-active workstation-vm-test-vm.service {share}")
+    host.succeed(remote + " 'echo updated > ~/project/probe'")
+    assert host.succeed("cat /srv/project/probe").strip() == "updated"
+    host.succeed("agent-env stop test-vm && agent-env start test-vm", timeout=450)
+    host.succeed(remote + " 'grep updated ~/project/probe'")
+    pid = host.succeed(f"systemctl show {share} -p MainPID --value").strip()
+    host.succeed(f"grep -z FIXTURE_UPDATE=1 /proc/{pid}/environ")
     host.succeed("agent-env stop test-vm")
     assert host.succeed("systemctl show workstation-vm-test-vm -p Result --value").strip() == "success"
     host.succeed(original + "/bin/switch-to-configuration test")

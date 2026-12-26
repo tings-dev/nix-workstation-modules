@@ -13,7 +13,7 @@ This design describes how to operate an agent VM as a self-managed workstation. 
 
 ### Shared folders
 
-Declare each share once in the personal flake with its source on the VM host, mount point in the guest, and access mode. The host uses the declaration to enforce the export. The guest uses it to mount the directory at installation or on a later rebuild. For a planned hardware or share change, stop the VM, apply the host declaration, then start the VM and apply its guest mount configuration. A routine host update stages the QEMU launcher for the next start. The host can withdraw an export independently of a guest rebuild.
+Declare each share once in the personal flake with its source on the VM host, mount point in the guest, and access mode. The host uses the declaration to enforce the export. The guest uses it to mount the directory at installation or on a later rebuild. For a planned hardware or share change, stop the VM, apply the host declaration, then start the VM and apply its guest mount configuration. A routine host update leaves a running VM and its shares alone, and stages the QEMU launcher and share services for the next start. The host can withdraw an export independently of a guest rebuild.
 
 For example, Ant can export `/home/markus/projects/my-setup` read-write and `agent-ant` can mount it at the same path. Edits on either workstation affect the same files immediately. A VM can boot with zero shares, in which case the user can set up a workstation configuration checkout inside it.
 
