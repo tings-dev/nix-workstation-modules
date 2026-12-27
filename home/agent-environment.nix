@@ -15,7 +15,7 @@ modules:
     jq
     just
   ];
-  # Guest-local history only. Do not import the personal Atuin secret wrapper,
+  # Guest-local history only. Do not import the personal Atuin settings,
   # account endpoints or authentication state from home/common.nix.
   programs.atuin = {
     enable = true;

@@ -36,7 +36,6 @@ in
   codexbar = import ./codexbar.nix { inherit workstation pkgs; };
   identity-routing = import ./identity.nix { inherit workstation pkgs; };
   syncthing-runtime = import ./syncthing.nix { inherit workstation pkgs; };
-  atuin-runtime = import ./atuin.nix { inherit workstation pkgs; };
   standalone-home = (workstation.lib.mkHome ../examples/standalone/home.nix).activationPackage;
   standalone-workstation-home =
     assert builtins.elem pkgs.quickshell standalone.config.home.packages;
