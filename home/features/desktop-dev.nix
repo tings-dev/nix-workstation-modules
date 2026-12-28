@@ -25,5 +25,6 @@ in
     agents.chatgpt
     agents.claude-desktop
     agents.herdr-app
+    pkgs.datagrip
   ];
 }
