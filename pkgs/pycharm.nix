@@ -11,7 +11,7 @@
 # symlinkJoin drops meta, hence the explicit mainProgram for callers of lib.getExe.
 pkgs.symlinkJoin {
   name = "pycharm-skiko-wrapped";
-  paths = [ pkgs.jetbrains.pycharm ];
+  paths = [ pkgs.pycharm ];
   nativeBuildInputs = [ pkgs.makeWrapper ];
   meta.mainProgram = "pycharm";
   postBuild = ''
