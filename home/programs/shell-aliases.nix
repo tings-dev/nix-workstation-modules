@@ -22,7 +22,8 @@ let
     gd = "git diff";
     gco = "git checkout";
     gl = "git hist";
-    gt = "git tag";
+    # Not gt, which is the command of Gitea's CLI.
+    gta = "git tag";
     gsu = "git submodule update --recursive";
     sync-template = "git add .* * && git commit -m 'chore: sync project template'";
     syt = "git add .* * && git commit -m 'chore: sync project template'";

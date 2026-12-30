@@ -51,8 +51,13 @@ in
       # arrives as a package of ours rather than the bare nixpkgs one.
       (pkgs.callPackage ../../pkgs/copier-with-extensions.nix { })
       duckdb
+      (pkgs.callPackage ../../pkgs/fgj.nix { })
+      forgejo-cli
+      forgejo-mcp
       fzf
       gh
+      gh-dash
+      gitea-cli
       llm
       mprocs
       # terminal-tools provides yazi for day-to-day use; dev adds a mouse-friendly
@@ -68,6 +73,7 @@ in
       # The bare `tailwindcss` attribute is still v3 in this nixpkgs; pin the v4
       # line explicitly so the CLI matches what current projects expect.
       tailwindcss_4
+      tea-dash
       uv
       vtsls
       worktrunk
