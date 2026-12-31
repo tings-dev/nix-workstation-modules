@@ -9,6 +9,7 @@
   imports = [
     ../common.nix
     ../features/dev.nix
+    ../features/kdeconnect.nix
     ../features/workstation-vpn.nix
     ../features/workstation-keys.nix
   ];

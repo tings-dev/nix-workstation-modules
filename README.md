@@ -35,6 +35,20 @@ A host imports one platform and the system half of one profile. Each user on it 
 
 Features under `nixosModules` and `homeModules` remain importable one by one, for a capability that only some hosts need. `nixosModules.workstation-vm` is the earlier name of the `hosted-vm` platform.
 
+### KDE Connect
+
+The `desktop-dev` profile links a home to a phone with [KDE Connect](https://kdeconnect.kde.org): the daemon, its applications and `kdeconnect-cli`, and the Phone Connect panel in the bar of Dux. The system half opens ports 1714 to 1764 on every interface, because a phone finds the host by broadcasting on their common network. Set `workstation.features.kdeconnect.enable = false` in a home to leave it out.
+
+The `terminal-dev` profile offers the same daemon with only the command line, for a home that enables it:
+
+```nix
+workstation.features.kdeconnect.enable = true;
+```
+
+It is off by default there, because every program running under the account, including a coding agent, can read the paired phone's notifications and send SMS. The ports are open on the Tailscale and NetBird interfaces only. Broadcasts do not cross a VPN, so add the host by its VPN address in the phone's app, under "Add devices by IP". Then pair from either side, for example with `kdeconnect-cli --list-devices` and `kdeconnect-cli --pair --device ID`.
+
+One host can run KDE Connect for one user only. In a home without a profile, import `homeModules.kdeconnect` and, on NixOS, `nixosModules.kdeconnect`.
+
 ### niri
 
 Import `nixosModules.niri` on a host and `homeModules.niri` in a home to add a [niri](https://github.com/niri-wm/niri) session beside the Sway one. Both include the seat, so the two sessions share Dux, the keyboard remapping and the applications. Sway stays the default session; choose niri in the greeter.

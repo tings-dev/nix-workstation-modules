@@ -70,6 +70,9 @@
               "cpuUsage"
               "memUsage"
               "notificationButton"
+            ]
+            ++ lib.optional (config.programs.dank-material-shell.plugins ? dankKDEConnect) "dankKDEConnect"
+            ++ [
               "battery"
               "controlCenterButton"
             ];

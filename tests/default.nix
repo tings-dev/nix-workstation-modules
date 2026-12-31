@@ -35,6 +35,7 @@ in
   codex-reset-calendar = import ./codex-reset-calendar.nix { inherit pkgs; };
   codexbar = import ./codexbar.nix { inherit workstation pkgs; };
   identity-routing = import ./identity.nix { inherit workstation pkgs; };
+  kdeconnect = import ./kdeconnect.nix { inherit workstation pkgs; };
   syncthing-runtime = import ./syncthing.nix { inherit workstation pkgs; };
   standalone-home = (workstation.lib.mkHome ../examples/standalone/home.nix).activationPackage;
   standalone-workstation-home =

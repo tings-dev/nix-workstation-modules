@@ -14,6 +14,8 @@ modules:
     ../features/prepared-updates.nix
   ];
 
+  workstation.features.kdeconnect.enable = lib.mkDefault true;
+
   # The system half allows the shell to ask geoclue2 for a location.
   programs.dank-material-shell.settings.useAutoLocation = lib.mkDefault true;
 }

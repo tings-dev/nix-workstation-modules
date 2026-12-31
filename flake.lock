@@ -198,6 +198,23 @@
         "type": "github"
       }
     },
+    "dux-plugins": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798433184,
+        "narHash": "sha256-GTO2JJ6U2OP2XiiIEfZv4g8k60bQQWVFqiMp2MLXYxc=",
+        "owner": "duxlabs-dev",
+        "repo": "dux-plugins",
+        "rev": "e48729c399fa81468e5425c0a5b2a1ca1da86138",
+        "type": "github"
+      },
+      "original": {
+        "owner": "duxlabs-dev",
+        "repo": "dux-plugins",
+        "rev": "e48729c399fa81468e5425c0a5b2a1ca1da86138",
+        "type": "github"
+      }
+    },
     "dux-qt-runtime": {
       "inputs": {
         "nixpkgs": [
@@ -561,6 +578,7 @@
         "disko": "disko",
         "dms": "dms",
         "dsearch": "dsearch",
+        "dux-plugins": "dux-plugins",
         "firefox-addons": "firefox-addons",
         "herdr-atuin-threads": "herdr-atuin-threads",
         "home-manager": "home-manager",

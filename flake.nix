@@ -42,6 +42,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # First-party Dux plugins. Pin a compatible revision explicitly: a plugin can
+    # require a newer Dux than nixpkgs packages, and routine flake updates
+    # would then stop it from loading.
+    dux-plugins = {
+      url = "github:duxlabs-dev/dux-plugins/e48729c399fa81468e5425c0a5b2a1ca1da86138";
+      flake = false;
+    };
+
     # DMS's local filesystem-search companion. Its Home Manager module owns
     # the user service; the index itself remains mutable runtime state.
     dsearch = {
@@ -147,6 +155,7 @@
         builder = ./nixos/features/builder.nix;
         gitea-runner = ./nixos/features/gitea-runner.nix;
         hardware = ./nixos/features/hardware.nix;
+        kdeconnect = ./nixos/features/kdeconnect.nix;
         management = ./nixos/management.nix;
         netbird = ./nixos/features/netbird.nix;
         niri = modules.load ./nixos/features/niri.nix;
@@ -171,6 +180,7 @@
         desktop-dev = modules.load ./home/features/desktop-dev.nix;
         dev = modules.load ./home/features/dev.nix;
         git = ./home/programs/git.nix;
+        kdeconnect = ./home/features/kdeconnect.nix;
         management = ./home/management.nix;
         niri = modules.load ./home/features/niri.nix;
         personal-data = ./home/features/personal-data.nix;

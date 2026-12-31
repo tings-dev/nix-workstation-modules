@@ -13,6 +13,7 @@ modules:
     ../common.nix
     ../features/dev.nix
     ../features/hardware.nix
+    ../features/kdeconnect.nix
     (modules.load ../features/seat.nix)
   ];
 

@@ -21,7 +21,9 @@ in
     (modules.load ../programs/dux.nix)
     ../programs/kanata.nix
     (modules.load ../programs/firefox.nix)
+    (modules.load ../programs/phone-connect.nix)
     ./codexbar.nix
+    ./kdeconnect.nix
   ];
 
   # Kanata emits F13-F21; Sway reads this keymap to produce German characters.
