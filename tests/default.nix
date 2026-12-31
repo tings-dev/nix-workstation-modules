@@ -44,6 +44,39 @@ in
   profile-desktop-dev = profiles.desktop-dev.config.system.build.toplevel;
   profile-terminal-dev = profiles.terminal-dev.config.system.build.toplevel;
   platform-proxmox-vm = profiles.proxmox-terminal-dev.config.system.build.toplevel;
+  # Building the home also runs `niri validate` on the generated configuration.
+  feature-niri =
+    let
+      c = profiles.niri.config;
+      home = c.home-manager.users.fixture;
+      units = home.systemd.user.services;
+      kdl = home.wayland.windowManager.niri.extraConfig;
+      sessions = [
+        "sway-session.target"
+        "niri.service"
+      ];
+      # A home without the feature keeps the shell in the Sway session alone.
+      swayOnly = profiles.desktop-dev.config.home-manager.users.fixture;
+    in
+    assert c.programs.niri.enable;
+    assert c.programs.sway.enable;
+    assert c.services.displayManager.defaultSession == "sway";
+    assert home.xdg.configFile ? "niri/config.kdl";
+    # The shell and its tray application start and stop with either session.
+    assert units.dms.Install.WantedBy == sessions;
+    assert units.dms.Unit.PartOf == sessions;
+    assert units.codexbar.Install.WantedBy == sessions;
+    assert swayOnly.systemd.user.services.dms.Install.WantedBy == [ "sway-session.target" ];
+    assert !(swayOnly.xdg.configFile ? "niri/config.kdl");
+    # The system owns the session units and the portals.
+    assert home.systemd.user.packages == swayOnly.systemd.user.packages;
+    assert !home.xdg.portal.enable;
+    # niri ties a workspace to one output: the first of the Sway preferences.
+    assert pkgs.lib.hasInfix ''workspace "ref" { open-on-output "Fixture Displays Portable 0001"; }''
+      kdl;
+    assert !(pkgs.lib.hasInfix "Portable 0002" kdl);
+    assert pkgs.lib.hasInfix "CodexBar" kdl;
+    c.system.build.toplevel;
   feature-builder =
     let
       c = profiles.builder.config;

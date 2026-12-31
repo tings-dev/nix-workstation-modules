@@ -33,6 +33,28 @@ rec {
     }
   ];
 
+  # The desktop profile with a niri session beside its Sway one.
+  niri = host "fixture-niri" [
+    workstation.nixosPlatforms.physical-zfs
+    workstation.nixosProfiles.desktop-dev
+    workstation.nixosModules.niri
+    {
+      networking.hostId = "8425e349";
+      workstation.disk.device = "/dev/disk/by-id/nvme-fixture";
+      home-manager.users.fixture = {
+        imports = [
+          (user "desktop-dev")
+          workstation.homeModules.niri
+        ];
+        workstation.features.codexbar.enable = true;
+        workstation.sway.externalOutputs = [
+          "Fixture Displays Portable 0001"
+          "Fixture Displays Portable 0002"
+        ];
+      };
+    }
+  ];
+
   terminal-dev = host "fixture-terminal" [
     workstation.nixosPlatforms.hosted-vm
     workstation.nixosProfiles.terminal-dev

@@ -1,5 +1,5 @@
 # CodexBar: usage meters for Codex, Claude and other AI coding providers in
-# the tray of the Sway seat. It reads the logins of the provider CLIs in this
+# the tray of the seat. It reads the logins of the provider CLIs in this
 # home. The providers shown, the refresh interval and notifications remain
 # mutable state in ~/.config/codexbar/linux.json, edited in its Settings window.
 {
@@ -18,6 +18,8 @@ let
     ];
     text = builtins.readFile ../scripts/place-codexbar-window.sh;
   };
+  # The compositor sessions the shell runs in, whose tray hosts the meters.
+  sessions = config.systemd.user.services.dms.Install.WantedBy;
 in
 {
   options.workstation.features.codexbar.enable =
@@ -41,18 +43,26 @@ in
       }
     ];
 
+    # niri places a floating window against a corner of the working area
+    # itself. This has no effect unless a home selects the niri feature.
+    wayland.windowManager.niri.extraConfig = ''
+      window-rule {
+          match app-id=r#"^com\.steipete\.CodexBar$"#
+          open-floating true
+          default-floating-position x=0 y=0 relative-to="top-right"
+      }
+    '';
+
     # Takes the place of the XDG autostart entry written by upstream's
     # installer, which nothing in a Sway session runs.
     systemd.user.services.codexbar = {
       Unit = {
         Description = "CodexBar usage meters";
-        # Qt needs the Wayland environment Sway publishes before this target,
-        # and the shell reports ready only once it hosts the tray.
-        After = [
-          "sway-session.target"
-          "dms.service"
-        ];
-        PartOf = [ "sway-session.target" ];
+        # Qt needs the Wayland environment the compositor publishes before
+        # the shell starts, and the shell reports ready only once it hosts
+        # the tray.
+        After = sessions ++ [ "dms.service" ];
+        PartOf = sessions;
       };
       Service = {
         ExecStart = "${lib.getExe codexbar} --background";
@@ -61,7 +71,7 @@ in
         Restart = "on-failure";
         RestartSec = 5;
       };
-      Install.WantedBy = [ "sway-session.target" ];
+      Install.WantedBy = sessions;
     };
   };
 }

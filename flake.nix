@@ -149,6 +149,7 @@
         hardware = ./nixos/features/hardware.nix;
         management = ./nixos/management.nix;
         netbird = ./nixos/features/netbird.nix;
+        niri = modules.load ./nixos/features/niri.nix;
         observability = ./nixos/features/observability.nix;
         openlogi = ./nixos/features/openlogi.nix;
         prepared-updates = ./nixos/features/prepared-updates.nix;
@@ -171,6 +172,7 @@
         dev = modules.load ./home/features/dev.nix;
         git = ./home/programs/git.nix;
         management = ./home/management.nix;
+        niri = modules.load ./home/features/niri.nix;
         personal-data = ./home/features/personal-data.nix;
         prepared-updates = ./home/features/prepared-updates.nix;
         seat = modules.load ./home/features/seat.nix;

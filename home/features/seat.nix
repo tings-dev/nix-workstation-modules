@@ -1,6 +1,19 @@
 # A complete Sway home session. Select the NixOS seat separately on NixOS.
 modules:
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  # The units marking a running compositor session of the seat. The niri one
+  # is added when a home selects home/features/niri.nix.
+  sessions = [
+    "sway-session.target"
+  ]
+  ++ lib.optional config.wayland.windowManager.niri.enable "niri.service";
+in
 {
   imports = [
     (modules.load ./desktop.nix)
@@ -15,13 +28,14 @@ modules:
   xdg.configFile."xkb/keymap.xkb".source = ../configs/xkb/keymap.xkb;
   services.cliphist.enable = true;
 
-  # Wait until Sway has published its Wayland environment to the user manager.
+  # Wait until the compositor has published its Wayland environment to the
+  # user manager: Sway before its session target, niri before it reports ready.
   systemd.user.services.dms = {
     Unit = {
-      After = lib.mkForce [ "sway-session.target" ];
-      PartOf = lib.mkForce [ "sway-session.target" ];
+      After = lib.mkForce sessions;
+      PartOf = lib.mkForce sessions;
     };
-    Install.WantedBy = lib.mkForce [ "sway-session.target" ];
+    Install.WantedBy = lib.mkForce sessions;
   };
 
   home.packages = with pkgs; [
